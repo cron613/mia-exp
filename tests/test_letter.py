@@ -7,12 +7,93 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "game", "python-packages"))
 import mia_letter as L  # noqa: E402
 
 VEC = os.path.join(ROOT, "tests", "letter_vectors")
+
+
+class SlhChainTests(unittest.TestCase):
+    @staticmethod
+    def reference(slh, x, start, steps, address):
+        for index in range(start, start + steps):
+            address.hash(index)
+            x = slh._th(address, x)
+        return x
+
+    def test_all_chain_ranges_and_address_state(self):
+        import mia_crypto_native as native
+        slh = L._Slh(bytes(range(16)))
+        for start in range(16):
+            for steps in range(16 - start):
+                original = L._Adrs(bytes(range(32)))
+                optimized = original.copy()
+                portable = original.copy()
+                x = bytes(range(16, 32))
+                expected = self.reference(slh, x, start, steps, original)
+                self.assertEqual(slh.chain_(x, start, steps, optimized), expected)
+                self.assertEqual(optimized.b, original.b)
+                with patch.object(slh, "_native_chain", return_value=None):
+                    self.assertEqual(slh.chain_(x, start, steps, portable), expected)
+                self.assertEqual(portable.b, original.b)
+                library = native._library()
+                if getattr(library, "mia_slh_chain", None) is not None:
+                    self.assertEqual(native.slh_chain(slh.pk_seed,
+                                     L._Adrs(bytes(range(32))).compressed(),
+                                     x, start, steps), expected)
+
+    def test_deterministic_signature_matches_reference(self):
+        seed, prf, public_seed = (bytes([i]) * 16 for i in range(3))
+        with patch.object(L._Slh, "chain_", self.reference):
+            sk, pk = L.slh_keygen(seed, prf, public_seed)
+            expected = L.slh_sign(b"MIA chain test", sk)
+        self.assertEqual(L.slh_keygen(seed, prf, public_seed), (sk, pk))
+        self.assertEqual(L.slh_sign(b"MIA chain test", sk), expected)
+        self.assertTrue(L.slh_verify(b"MIA chain test", expected, pk))
+        self.assertFalse(L.slh_verify(b"modified", expected, pk))
+
+
+class NativeGcmTests(unittest.TestCase):
+    def setUp(self):
+        import mia_crypto_native as native
+        self.native = native
+        self.key = bytes(range(32))
+        self.nonce = bytes(range(12))
+
+    def test_native_matches_portable_aes_gcm(self):
+        if self.native._library() is None:
+            self.skipTest("Windows CNG library unavailable")
+        for size in (0, 1, 15, 16, 17, 1024, 16384):
+            with self.subTest(size=size):
+                data = bytes(i % 251 for i in range(size))
+                aad = b"MIA test header"
+                expected = L._aes_gcm_encrypt_python(self.key, self.nonce, data, aad)
+                self.assertEqual(self.native.encrypt(self.key, self.nonce, data, aad), expected)
+                self.assertEqual(self.native.decrypt(self.key, self.nonce, expected, aad), data)
+
+    def test_native_authentication_failure_never_falls_back(self):
+        if self.native._library() is None:
+            self.skipTest("Windows CNG library unavailable")
+        data = bytes(2048)
+        aad = b"header"
+        result = L.aes_gcm_encrypt(self.key, self.nonce, data, aad)
+        tampered = result[:-1] + bytes([result[-1] ^ 1])
+        with patch.object(L, "_aes_gcm_decrypt_python", side_effect=AssertionError("unexpected fallback")):
+            with self.assertRaisesRegex(ValueError, "gcm"):
+                L.aes_gcm_decrypt(self.key, self.nonce, tampered, aad)
+            with self.assertRaisesRegex(ValueError, "gcm"):
+                L.aes_gcm_decrypt(self.key, self.nonce, result, aad + b"!")
+
+    def test_missing_native_library_uses_compatible_python_format(self):
+        data = bytes(range(256)) * 8
+        aad = b"header"
+        expected = L._aes_gcm_encrypt_python(self.key, self.nonce, data, aad)
+        with patch.object(self.native, "_library", return_value=None):
+            self.assertEqual(L.aes_gcm_encrypt(self.key, self.nonce, data, aad), expected)
+            self.assertEqual(L.aes_gcm_decrypt(self.key, self.nonce, expected, aad), data)
 
 
 class Vectors(unittest.TestCase):

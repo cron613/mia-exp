@@ -115,6 +115,8 @@ class EventRack:
         self.engine=engine;self.rng=rng or random.Random()
         self.bank={'schema':1,'kind':'mia_event_bank','parameters':{},'events':{},'snapshots':{}}
         self.parameters={};self.targets={};self.instances={};self.snapshots={}
+        self._compile_native_controls = None
+        self._native_point_budget = 0
         self._snapshot_mix_pending = False
         self.serial=0;self.last_time=engine.now();self.profile=collections.deque(maxlen=1200)  # 최근 1200칸만(목록 복사 없이)
         self.global_budget=24
@@ -123,7 +125,19 @@ class EventRack:
 
     def load(self, doc):
         fresh=validate_bank(doc,self.engine.cues)
+        native_compile = None
+        native_budget = 0
+        try:
+            from .native_controls import compile_controls, prepare_library, MAX_NATIVE_POINTS_PER_INSTANCE
+        except ImportError:
+            pass  # ctypes may not be present on every Ren'Py platform.
+        else:
+            if prepare_library(fresh['events']):
+                native_compile = compile_controls
+                native_budget = MAX_NATIVE_POINTS_PER_INSTANCE
         self.panic();self.bank=fresh
+        self._compile_native_controls = native_compile
+        self._native_point_budget = native_budget
         self.parameters={k:v.get('default',v.get('min',0)) for k,v in fresh['parameters'].items() if v.get('scope','global')=='global'}
         self.targets=dict(self.parameters);self.last_time=self.engine.now()
         self.engine.bus_mods['event_bank_mixer']=dict(fresh.get('mixer',{}).get('bus_gains',{}))
@@ -160,6 +174,14 @@ class EventRack:
         self.serial+=1;key=self.serial
         local={k:p.get('default',p.get('min',0)) for k,p in self.bank['parameters'].items() if p.get('scope','global')=='local'}
         ins=dict(id=key,name=name,definition=e,started=self.engine.now(),cycle=0,position=0.,state='playing',local=local,targets=dict(local),voices={},fired=set(),last_choices={},rng=random.Random(seed if seed is not None else self.rng.randrange(2**31)),muted_buses=set())
+        ins['native_controls'] = {}
+        if self._compile_native_controls is not None:
+            point_budget = self._native_point_budget
+            for clip in e['clips']:
+                compiled = self._compile_native_controls(clip, point_budget)
+                if compiled is not None:
+                    ins['native_controls'][clip['id']] = compiled
+                    point_budget -= compiled.point_count
         self.instances[key]=ins;self._cycle_schedule(ins)
         for k,v in (parameters or {}).items():self.parameter(k,v,instance=key,immediate=True)
         for snap in e.get('snapshots',[]):self.snapshot(snap,1,owner=key)
@@ -245,6 +267,13 @@ class EventRack:
                 del ins['voices'][clip_id]
 
     def _controls(self, ins, c, age):
+        compiled = ins.get('native_controls')
+        if compiled:
+            native = compiled.get(c['id'])
+            if native is not None:
+                for i, name in enumerate(native.parameters):
+                    native.values[i] = self._value(ins, name)
+                return native.evaluate(age)
         gain=c.get('gain',.5);pan=c.get('pan',0);cutoff=20000.;distance=0.
         for prop,a in c.get('automation',{}).items():
             value=curve(a['points'],self._value(ins,a['parameter']))

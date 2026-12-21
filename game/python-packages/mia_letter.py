@@ -222,6 +222,11 @@ class _Slh:
         self.pk_seed = pk_seed
         base = hashlib.sha256(pk_seed + bytes(64 - _SLH_N))
         self._base = base
+        try:
+            from mia_crypto_native import slh_chain
+        except ImportError:
+            slh_chain = None
+        self._native_chain = slh_chain
 
     def _th(self, adrs, data):
         h = self._base.copy()
@@ -233,9 +238,21 @@ class _Slh:
 
     # --- WOTS+ ---
     def chain_(self, x, i, s, adrs):
+        if s <= 0:
+            return x
+        # Every WOTS+ step shares the same compressed address prefix.
+        address = adrs.compressed()
+        if s >= 8 and self._native_chain is not None:
+            native = self._native_chain(self.pk_seed, address, x, i, s)
+            if native is not None:
+                adrs.hash(i + s - 1)
+                return native
+        prefix = address[:-4]
         for j in range(i, i + s):
-            adrs.hash(j)
-            x = self._th(adrs, x)
+            h = self._base.copy()
+            h.update(prefix + j.to_bytes(4, "big") + x)
+            x = h.digest()[:_SLH_N]
+        adrs.hash(i + s - 1)
         return x
 
     @staticmethod
@@ -599,7 +616,10 @@ def _gcm_ctr(w, j0, data):
     return bytes(out)
 
 
-def aes_gcm_encrypt(key, nonce, data, aad=b""):
+_NATIVE_GCM_MIN_BYTES = 1024
+
+
+def _aes_gcm_encrypt_python(key, nonce, data, aad=b""):
     """AES-256-GCM: 암호문‖꼬리표(16바이트)."""
     w = _aes_expand(key)
     h = int.from_bytes(_aes_block(w, bytes(16)), "big")
@@ -609,7 +629,7 @@ def aes_gcm_encrypt(key, nonce, data, aad=b""):
     return ct + tag
 
 
-def aes_gcm_decrypt(key, nonce, data, aad=b""):
+def _aes_gcm_decrypt_python(key, nonce, data, aad=b""):
     if len(data) < 16:
         raise ValueError("gcm")
     ct, tag = data[:-16], data[-16:]
@@ -620,6 +640,32 @@ def aes_gcm_decrypt(key, nonce, data, aad=b""):
     if not hmac.compare_digest(want, tag):
         raise ValueError("gcm")
     return _gcm_ctr(w, j0, ct)
+
+
+def aes_gcm_encrypt(key, nonce, data, aad=b""):
+    if len(data) >= _NATIVE_GCM_MIN_BYTES:
+        try:
+            from mia_crypto_native import encrypt
+        except ImportError:
+            pass
+        else:
+            result = encrypt(key, nonce, data, aad)
+            if result is not None:
+                return result
+    return _aes_gcm_encrypt_python(key, nonce, data, aad)
+
+
+def aes_gcm_decrypt(key, nonce, data, aad=b""):
+    if len(data) - 16 >= _NATIVE_GCM_MIN_BYTES:
+        try:
+            from mia_crypto_native import decrypt
+        except ImportError:
+            pass
+        else:
+            result = decrypt(key, nonce, data, aad)
+            if result is not None:
+                return result
+    return _aes_gcm_decrypt_python(key, nonce, data, aad)
 
 
 # ---------- v3: 둘만 아는 말로 잠근 편지 + 미아의 인장(SLH-DSA) ----------

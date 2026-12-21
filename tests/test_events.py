@@ -2,6 +2,7 @@ import copy
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from test_engine import Backend, Clock
 from mia_cue.engine import CueEngine, CueError
 from mia_cue.events import EventRack, PerceptionDirector, curve, validate_bank
@@ -35,6 +36,55 @@ class EventTests(unittest.TestCase):
         points = [[i, i * .25] for i in range(512)]
         for x, expected in [(-1, 0), (0, 0), (127.5, 31.875), (511, 127.75), (999, 127.75)]:
             self.assertEqual(curve(points, x), expected)
+
+    def test_dense_automation_matches_python_and_uses_instance_local_buffers(self):
+        from mia_cue.native_controls import _library
+        if _library() is None:
+            self.skipTest('Optional C library unavailable on this platform')
+        clip = self.bank['events']['test']['clips'][0]
+        clip['automation'] = {
+            'gain': {'parameter': 'Tension', 'points': [[i / 63, .2 + .8 * i / 63] for i in range(64)]},
+            'pan': {'parameter': 'Local', 'points': [[0, -1], [.4, .3], [1, 1]]},
+            'cutoff': {'parameter': 'Occlusion', 'points': [[0, 20000], [1, 80]]},
+            'distance': {'parameter': 'Distance', 'points': [[0, 0], [25, 25]]},
+        }
+        self.r.load(self.bank)
+        first = self.r.start('test', seed=1)
+        second = self.r.start('test', seed=2)
+        ins = self.r.instances[first]
+        compiled = ins['native_controls']
+        self.assertIn('layer', compiled)
+        self.assertIsNot(compiled['layer'], self.r.instances[second]['native_controls']['layer'])
+        self.assertNotIn('spot', compiled)
+        clip = ins['definition']['clips'][0]
+        for value in (0, .17, .5, 1):
+            self.r.parameter('Tension', value, immediate=True)
+            self.r.parameter('Local', 1 - value, instance=first, immediate=True)
+            self.r.parameter('Occlusion', value, immediate=True)
+            self.r.parameter('Distance', value * 25, immediate=True)
+            for age in (-.1, 0, .03, .2, 1.0, 3.95, 4.0, 5.0):
+                native_result = self.r._controls(ins, clip, age)
+                ins['native_controls'] = {}
+                python_result = self.r._controls(ins, clip, age)
+                ins['native_controls'] = compiled
+                for native, python in zip(native_result, python_result):
+                    self.assertAlmostEqual(native, python, places=10)
+
+    def test_optional_native_library_failure_keeps_python_playback(self):
+        clip = self.bank['events']['test']['clips'][0]
+        clip['automation']['gain']['points'] = [[i / 32, i / 32] for i in range(33)]
+        with patch('mia_cue.native_controls._library', return_value=None):
+            self.r.load(self.bank)
+            instance = self.r.start('test')
+            self.assertFalse(self.r.instances[instance]['native_controls'])
+            self.advance(.3)
+            self.assertTrue(self.e.active)
+
+    def test_native_point_budget_keeps_dense_clips_on_python_path(self):
+        from mia_cue.native_controls import compile_controls
+        clip = self.bank['events']['test']['clips'][0]
+        clip['automation']['gain']['points'] = [[i / 32, i / 32] for i in range(33)]
+        self.assertIsNone(compile_controls(clip, point_budget=16))
 
     def test_stable_snapshot_does_not_repeat_volume_commands(self):
         self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
