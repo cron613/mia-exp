@@ -234,6 +234,31 @@ class EventTests(unittest.TestCase):
         self.assertNotIn('spot', self.r.instances[a]['remaining_clips'])
         self.advance(2.5)
         self.assertIn('spot', self.r.instances[a]['remaining_clips'])
+
+    def test_dense_schedule_skips_future_clips_and_preserves_document_order(self):
+        clips = [dict(id='late_in_time', cue='a', at=.7, duration=.6),
+                 dict(id='early_in_time', cue='a', at=.5, duration=.6),
+                 dict(id='dynamic', cue='a', at=1.5, duration=.6,
+                      jitter=1, jitter_parameter='Tension')]
+        clips.extend(dict(id='future_%d' % i, cue='a', at=3, duration=.5)
+                     for i in range(20))
+        self.bank['events']['test']['clips'] = clips
+        self.r.load(self.bank)
+        with patch.object(self.r, '_fire') as fire:
+            instance = self.r.start('test', seed=5)
+            ins = self.r.instances[instance]
+            self.assertEqual(len(ins['waiting_clips']), 22)
+            self.assertEqual(list(ins['ready_clips']), ['dynamic'])
+            ins['jitter_units']['dynamic'] = -1
+            self.r.parameter('Tension', 1, immediate=True)
+            self.advance(.8)
+            self.assertEqual([call.args[1]['id'] for call in fire.call_args_list],
+                             ['late_in_time', 'early_in_time', 'dynamic'])
+            self.assertEqual(len(ins['waiting_clips']), 20)
+            self.assertFalse(ins['ready_clips'])
+            self.advance(3.3)
+            self.assertEqual(len(ins['waiting_clips']), 22)
+            self.assertIn('dynamic', ins['ready_clips'])
     def test_probability_zero_logs_omission(self):
         self.bank['events']['test']['clips'][1]['probability']=0;self.r.load(self.bank)
         self.r.start('test',seed=4);self.advance(1.1)

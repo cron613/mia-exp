@@ -12,6 +12,7 @@ from operator import itemgetter
 from .engine import CueError, number, BUS_LAYOUT
 
 LINEAR_CURVE_LIMIT = 16
+INDEXED_CLIP_LIMIT = 16
 _CURVE_X = itemgetter(0)
 
 
@@ -191,12 +192,25 @@ class EventRack:
     def _cycle_schedule(self,ins):
         rng=ins['rng'];ins['schedule']={};ins['jitter_units']={}
         ins['remaining_clips']={}
-        for c in ins['definition']['clips']:
+        indexed = len(ins['definition']['clips']) > INDEXED_CLIP_LIMIT
+        ins['waiting_clips'] = []
+        ins['ready_clips'] = {} if indexed else None
+        for order, c in enumerate(ins['definition']['clips']):
             ins['remaining_clips'][c['id']] = c
             unit=rng.uniform(-1,1);ins['jitter_units'][c['id']]=unit
             factor=self._value(ins,c['jitter_parameter']) if c.get('jitter_parameter') else 1
             at=c.get('at',0)+unit*c.get('jitter',0)*factor
-            ins['schedule'][c['id']]=max(0,min(ins['definition']['duration']-c['duration'],at))
+            at = max(0,min(ins['definition']['duration']-c['duration'],at))
+            ins['schedule'][c['id']] = at
+            if not indexed:
+                continue
+            if c.get('jitter_parameter'):
+                ins['ready_clips'][c['id']] = order
+            else:
+                ins['waiting_clips'].append((at, order, c['id']))
+        # Static start times are ordered once per cycle. Pop due clips from the
+        # end, leaving future clips out of the periodic automation loop.
+        ins['waiting_clips'].sort(reverse=True)
 
     def snapshot(self,name,weight=1,owner='manual'):
         if name not in self.bank['snapshots']:raise CueError('없는 스냅샷')
@@ -338,7 +352,19 @@ class EventRack:
             # until a new cycle is scheduled.
             remaining = ins['remaining_clips']
             fired, voices, schedule = ins['fired'], ins['voices'], ins['schedule']
-            for clip_id, c in list(remaining.items()):
+            waiting, ready = ins['waiting_clips'], ins['ready_clips']
+            if ready is None:
+                candidates = list(remaining.items())
+            else:
+                if waiting and waiting[-1][0] <= pos:
+                    while waiting and waiting[-1][0] <= pos:
+                        _, order, clip_id = waiting.pop()
+                        ready[clip_id] = order
+                    # Preserve document order when several clips share a tick.
+                    ready = dict(sorted(ready.items(), key=itemgetter(1)))
+                    ins['ready_clips'] = ready
+                candidates = [(clip_id, remaining[clip_id]) for clip_id in ready]
+            for clip_id, c in candidates:
                 at=schedule[clip_id]
                 if c.get('jitter_parameter') and clip_id not in fired:
                     at=max(0,min(duration-c['duration'],c['at']+ins['jitter_units'][clip_id]*c.get('jitter',0)*self._value(ins,c['jitter_parameter'])))
@@ -347,7 +373,9 @@ class EventRack:
                 if clip_id not in fired and age>=0:
                     fired.add(clip_id)
                     if age<c['duration']:self._fire(ins,c,age)
-                    if clip_id not in voices:del remaining[clip_id]
+                    if clip_id not in voices:
+                        del remaining[clip_id]
+                        if ready is not None:del ready[clip_id]
                     continue
                 voice=voices.get(clip_id)
                 if voice:
@@ -356,6 +384,7 @@ class EventRack:
                         self.engine.stop(h,fadeout=.02)
                         del voices[clip_id]
                         del remaining[clip_id]
+                        if ready is not None:del ready[clip_id]
                         continue
                     gain,pan,cutoff=self._controls(ins,c,age);old=voice['last']
                     if abs(gain-old[0])>.001:self.engine.set_gain(h,gain,seconds=.045)
@@ -367,6 +396,7 @@ class EventRack:
                     voice['last']=(gain,pan,cutoff)
                 elif clip_id in fired:
                     del remaining[clip_id]
+                    if ready is not None:del ready[clip_id]
         self._mix_snapshots(dt)
         self.profile.append(dict(time=now,instances=len(self.instances),voices=sum(len(i['voices']) for i in self.instances.values())))
 
