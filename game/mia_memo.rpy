@@ -108,7 +108,7 @@ init 999 python:
             _mia_front_left[0] -= 1
             mia_bring_to_front()
 
-    def _memo_started(proc, wait=1.5):
+    def _memo_started(proc, wait=3.98):
         """띄운 메모장이 바로 죽지 않았는지 본다. 백신이 막았거나, 이 컴퓨터에서 안 도는 실행 파일이면
         곧바로 오류로 끝난다 → False 를 돌려 다른 방법(게임 자체의 메모장 모드)으로 넘어간다."""
         import time as _mt
