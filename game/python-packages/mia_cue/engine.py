@@ -7,7 +7,9 @@ session-local; reset on new game/load/main menu rather than serializing clocks.
 import copy
 import heapq
 import math
+import os
 import random
+import threading
 import time
 from collections import deque
 
@@ -21,6 +23,38 @@ FIELDS = {"title", "files", "fallback", "bus", "gain", "pan", "fadein",
           "fadeout", "loop", "start", "end", "loop_start", "priority",
           "cooldown", "max_instances", "effect", "tags", "notes"}
 
+AUDIO_WARMUP_BYTES = 8 * 1024 * 1024
+AUDIO_WARMUP_BLOCK = 64 * 1024
+
+
+def warm_audio_files(root, paths, budget=AUDIO_WARMUP_BYTES):
+    """Warm the OS file cache for loose audio assets using one small buffer."""
+    if not root or budget <= 0:
+        return 0
+    buffer = memoryview(bytearray(min(budget, AUDIO_WARMUP_BLOCK)))
+    total = 0
+    for path in dict.fromkeys(paths):
+        if total >= budget:
+            break
+        try:
+            with open(os.path.join(root, path), "rb") as source:
+                while total < budget:
+                    count = source.readinto(buffer[:min(len(buffer), budget - total)])
+                    if not count:
+                        break
+                    total += count
+        except OSError:
+            # Archived, missing or inaccessible assets retain normal playback.
+            continue
+    return total
+
+
+def start_audio_warmup(root, paths):
+    worker = threading.Thread(target=warm_audio_files, args=(root, paths),
+                              name="MIA audio warmup", daemon=True)
+    worker.start()
+    return worker
+
 
 class CueError(ValueError):
     pass
@@ -31,7 +65,7 @@ def number(value, name, lo=0.0, hi=None):
         raise CueError("%s: 숫자가 필요합니다." % name)
     try:
         result = float(value)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         raise CueError("%s: 숫자가 필요합니다." % name)
     if not math.isfinite(result) or result < lo or (hi is not None and result > hi):
         raise CueError("%s: 범위 %s .. %s" % (name, lo, hi if hi is not None else "무한"))
@@ -170,7 +204,8 @@ class CueEngine:
             spots = profile.get("spots", [])
             if not isinstance(beds, list) or not isinstance(spots, list):
                 raise CueError("beds와 spots는 배열이어야 합니다.")
-            number(profile.get("tension", 0), "tension", 0, 1)
+            if "tension" in profile:
+                profile["tension"] = number(profile["tension"], "tension", 0, 1)
             if profile.get("bell_effect", "dry") not in EFFECTS:
                 raise CueError("알 수 없는 공간 음색")
             layers = profile.get("layers", [])
@@ -182,9 +217,9 @@ class CueEngine:
             for row in layers:
                 if not isinstance(row, dict) or row.get("cue") not in fresh or fresh[row["cue"]]["bus"] != "foley":
                     raise CueError("공간 레이어는 등록된 foley CUE여야 합니다.")
-                number(row.get("gain", 0.5), "gain", 0, 1)
-                number(row.get("floor", 1), "floor", 0, 1)
-                number(row.get("pan", fresh[row["cue"]]["pan"]), "pan", -1, 1)
+                for key, lo, hi in (("gain", 0, 1), ("floor", 0, 1), ("pan", -1, 1)):
+                    if key in row:
+                        row[key] = number(row[key], key, lo, hi)
             for row in emitters:
                 ids = row.get("cues", []) if isinstance(row, dict) else []
                 if not isinstance(ids, list) or not ids or any(k not in fresh for k in ids):
@@ -194,10 +229,12 @@ class CueEngine:
                     if not isinstance(span, list) or len(span) != 2:
                         raise CueError("발생 시각은 [최소, 최대]입니다.")
                     lo = number(span[0], key, 0.1 if key == "interval" else 0)
-                    number(span[1], key, lo)
-                number(row.get("gain", 0.3), "gain", 0, 1)
-                number(row.get("pan", 0), "pan", -1, 1)
-                number(row.get("distance", 0), "distance", 0, 100)
+                    hi = number(span[1], key, lo)
+                    if key in row:
+                        row[key] = [lo, hi]
+                for key, lo, hi in (("gain", 0, 1), ("pan", -1, 1), ("distance", 0, 100)):
+                    if key in row:
+                        row[key] = number(row[key], key, lo, hi)
                 if row.get("room", "dry") not in EFFECTS:
                     raise CueError("알 수 없는 발생기 공간 음색")
             used = set()
@@ -209,11 +246,12 @@ class CueEngine:
                     raise CueError("장면 bed는 music / ambience 버스당 하나입니다.")
                 used.add(bus)
                 if "gain" in row:
-                    number(row["gain"], "gain", 0, 1)
+                    row["gain"] = number(row["gain"], "gain", 0, 1)
             for row in spots:
                 if not isinstance(row, dict) or row.get("cue") not in fresh:
                     raise CueError("장면 %s: 알 수 없는 CUE" % name)
-                number(row.get("at", 0), "at")
+                if "at" in row:
+                    row["at"] = number(row["at"], "at")
         self.revision = doc.get("revision", 1)
         self.scenes = scenes
         self.cues = fresh  # invalid document never partially replaces live registry
@@ -256,9 +294,26 @@ class CueEngine:
         mod = math.prod(v.get(bus, 1.0) for v in self.bus_mods.values())
         return self.master * b["gain"] * min(ducks or [1.0]) * mod
 
-    def _mix(self, delay=0.0):
+    def _apply_volume(self, a, gain, delay):
+        deadline = self.clock() + delay
+        # Repeating the same target needlessly restarts the native volume ramp.
+        # A shorter ramp still matters when the previous ramp is in progress.
+        if a.get("mixed_gain") == gain and a["mix_until"] <= deadline:
+            return
+        self.backend.volume(a["channel"], gain, delay)
+        a["mixed_gain"] = gain
+        a["mix_until"] = deadline
+
+    def _mix(self, delay=0.0, buses=None):
+        # O(channels), at most 25 pooled channels; calculate each bus once.
+        gains = {}
         for a in list(self.active.values()) + list(self.retiring.values()):
-            self.backend.volume(a["channel"], self._bus_gain(a["bus"]) * a["definition"]["gain"], delay)
+            bus = a["bus"]
+            if buses is not None and bus not in buses:
+                continue
+            if bus not in gains:
+                gains[bus] = self._bus_gain(bus)
+            self._apply_volume(a, gains[bus] * a["definition"]["gain"], delay)
 
     def _effect(self, channel, effect):
         if not self.backend.effect(channel, effect):
@@ -276,7 +331,8 @@ class CueEngine:
             self.log("missing", "등록되지 않은 CUE", cue_id)
             return None
         try:
-            d = copy.deepcopy(self.cues[cue_id])
+            # normalize owns the deep copy; overrides only replace top-level fields.
+            d = self.cues[cue_id].copy()
             for key, val in dict(bus=bus, gain=gain, pan=pan, fadein=fadein,
                                  fadeout=fadeout, loop=loop, effect=effect, start=start).items():
                 if val is not None:
@@ -331,19 +387,16 @@ class CueEngine:
             ch = free[0]
         if is_bed:
             duration = d["fadeout"] if crossfade is None else crossfade
-            for a in old:
-                if a["handle"] in self.active:
-                    self.stop(a["handle"], fadeout=duration)
             if crossfade is not None:
                 d["fadein"] = crossfade
         self._serial += 1
         handle = self._serial
         a = dict(handle=handle, id=cue_id, bus=target, channel=ch, file=path,
-                 definition=d, began=now, priority=d["priority"], seen=False,
+                 definition=d, began=self.clock() if preview else now, priority=d["priority"], seen=False,
                  paused=target in self.paused_buses, repeat=repeat)
         try:
             self._effect(ch, self.buses[target]["effect"] if self.buses[target]["effect"] != "dry" else d["effect"])
-            self.backend.volume(ch, self._bus_gain(target) * d["gain"], 0)
+            self._apply_volume(a, self._bus_gain(target) * d["gain"], 0)
             self.backend.pan(ch, d["pan"], 0)
             self.backend.play(ch, [audio_spec(path, d)] * repeat, loop=d["loop"],
                               fadein=d["fadein"], gain=1.0, sync=sync)
@@ -351,8 +404,18 @@ class CueEngine:
                 self.backend.pause(ch, True)
         except Exception as exc:
             self.log("error", "재생 실패: %s" % exc, cue_id)
+            # A backend can start a sound before a later operation fails.
+            try:
+                self.backend.stop(ch, 0)
+            except Exception as cleanup_exc:
+                self.log("error", "재생 실패 후 채널 정리 실패: %s" % cleanup_exc, cue_id)
             return None
         self.active[handle] = a
+        if is_bed:
+            # Keep the current bed alive until its replacement has started.
+            for previous in old:
+                if previous["handle"] in self.active:
+                    self.stop(previous["handle"], fadeout=duration)
         self._last_file[cue_id] = path
         if not preview:
             self._last_play[cue_id] = now
@@ -368,6 +431,9 @@ class CueEngine:
         return self.play(cue_id, crossfade=seconds, **kwargs)
 
     def _matches(self, target):
+        if isinstance(target, int):
+            a = self.active.get(target)
+            return [a] if a is not None else []
         return [a for h, a in self.active.items()
                 if target is None or target == h or target == a["id"] or target == a["bus"]]
 
@@ -376,16 +442,25 @@ class CueEngine:
             fadeout = number(fadeout, "fadeout")
         for a in self._matches(target):
             delay = a["definition"]["fadeout"] if fadeout is None else fadeout
+            if a["paused"]:
+                delay = 0.0  # Ren'Py stops paused channels immediately.
             self.backend.stop(a["channel"], delay)
             del self.active[a["handle"]]
             if delay > 0:
-                self.retiring[a["channel"]] = dict(a, until=self.now() + delay)
+                now = self.clock() if a["bus"] == "preview" else self.now()
+                self.retiring[a["channel"]] = dict(a, until=now + delay)
             else:
                 self.retiring.pop(a["channel"], None)
             self.log("stop", a["bus"], a["id"], a["handle"])
+        if fadeout == 0:
+            for ch, a in list(self.retiring.items()):
+                if target is None or target in (a["handle"], a["id"], a["bus"]):
+                    self.backend.stop(ch, 0)
+                    del self.retiring[ch]
         self._refresh_voice_duck()
 
     def stop_all(self, fadeout=0.0, cancel_pending=True):
+        fadeout = number(fadeout, "fadeout")
         for fn in self.callbacks["stop_all"]: fn()
         self.layers.clear()
         self.emitters.clear()
@@ -393,14 +468,20 @@ class CueEngine:
             self.events.clear()
             for q in self.queues.values():
                 q.clear()
+        previous_tails = list(self.retiring)
         self.stop(None, fadeout=fadeout)
         # Already-fading tails must also stop, including PANIC while paused.
-        for ch in list(self.retiring):
-            self.backend.stop(ch, fadeout)
-            if fadeout == 0:
+        for ch in previous_tails:
+            if ch not in self.retiring:
+                continue
+            a = self.retiring[ch]
+            delay = 0 if a["paused"] else fadeout
+            self.backend.stop(ch, delay)
+            if delay == 0:
                 del self.retiring[ch]
             else:
-                self.retiring[ch]["until"] = self.now() + fadeout
+                now = self.clock() if a["bus"] == "preview" else self.now()
+                a["until"] = now + delay
         self.ducks.clear()
         self._mix()
 
@@ -449,6 +530,7 @@ class CueEngine:
         if bus not in self.buses:
             raise CueError("알 수 없는 버스")
         b = self.buses[bus]
+        solo_changed = solo is not None and bool(solo) != b["solo"]
         if gain is not None:
             b["gain"] = number(gain, "gain", 0, 1)
         if mute is not None:
@@ -461,13 +543,18 @@ class CueEngine:
             b["effect"] = effect
             for a in self._matches(bus):
                 self._effect(a["channel"], effect if effect != "dry" else a["definition"]["effect"])
-        self._mix(number(seconds, "seconds"))
+        delay = number(seconds, "seconds")
+        if solo_changed:
+            self._mix(delay)
+        elif gain is not None or mute is not None or solo is not None:
+            self._mix(delay, buses=(bus,))
 
     def set_gain(self, target, gain, seconds=0.1):
         gain = number(gain, "gain", 0, 1)
+        seconds = number(seconds, "seconds")
         for a in self._matches(target):
             a["definition"]["gain"] = gain
-        self._mix(number(seconds, "seconds"))
+            self._apply_volume(a, self._bus_gain(a["bus"]) * gain, seconds)
 
     def set_lowpass(self, target, frequency):
         frequency = number(frequency, "frequency", 80, 20000)
@@ -494,7 +581,8 @@ class CueEngine:
         self._mix(number(seconds, "seconds"))
 
     def _refresh_voice_duck(self):
-        speaking = any(a["bus"] == "voice" for a in list(self.active.values()) + list(self.retiring.values()))
+        speaking = (any(a["bus"] == "voice" for a in self.active.values()) or
+                    any(a["bus"] == "voice" for a in self.retiring.values()))
         if speaking and "__voice__" not in self.ducks:
             self.duck("__voice__")
         elif not speaking and "__voice__" in self.ducks:
@@ -523,7 +611,8 @@ class CueEngine:
     def schedule(self, delay, cue_id, group="scene", **kwargs):
         if cue_id not in self.cues:
             raise CueError("등록되지 않은 CUE: " + cue_id)
-        due = self.now() + number(delay, "delay")
+        delay = number(delay, "delay")
+        due = self.now() + delay
         self._serial += 1
         token = self._serial
         heapq.heappush(self.events, (due, token, group, cue_id, copy.deepcopy(kwargs)))
@@ -659,7 +748,7 @@ class CueEngine:
             raise CueError("재생 위치는 end보다 작아야 합니다.")
         self.backend.play(a["channel"], [audio_spec(a["file"], d, start=pos)],
                           loop=d["loop"], fadein=0, gain=1.0, sync=False)
-        a["began"], a["seen"] = self.now(), False
+        a["began"], a["seen"] = (self.clock() if a["bus"] == "preview" else self.now()), False
         if a["paused"]:
             self.backend.pause(a["channel"], True)
         return True
@@ -678,14 +767,18 @@ class CueEngine:
         self._in_tick = True
         try:
             now = self.now()
+            wall = self.clock()
             for ch, a in list(self.retiring.items()):
-                if now >= a["until"] and not a["paused"]:
+                channel_now = wall if a["bus"] == "preview" else now
+                if channel_now >= a["until"] and not a["paused"]:
                     del self.retiring[ch]
             for handle, a in list(self.active.items()):
+                if a["paused"]:
+                    continue
                 playing = self.backend.playing(a["channel"])
                 if playing:
                     a["seen"] = True
-                elif not a["paused"] and (a["seen"] or now - a["began"] > 1.0):
+                elif a["seen"] or (wall if a["bus"] == "preview" else now) - a["began"] > 1.0:
                     del self.active[handle]
                     self.log("end", a["bus"], a["id"], handle)
             self._refresh_voice_duck()

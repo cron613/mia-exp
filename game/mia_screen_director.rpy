@@ -29,7 +29,7 @@ init -8 python:
             ## 화면이 안 그려져 선택지 앞에서 멈추지 않게, 언제나 기본값 위에 덮어 쓴 것을 돌려준다.
             try:
                 scene = self.model.document["scenes"][self.scene_name]
-                if all(k in scene for k in _SCREEN_DEFAULTS):
+                if scene.keys() >= _SCREEN_DEFAULTS.keys():
                     return scene
                 return dict(_SCREEN_DEFAULTS, **scene)
             except Exception:

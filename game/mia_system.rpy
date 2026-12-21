@@ -2,6 +2,7 @@
 ## 실제 시간으로 흐르는 시계, 종이 울릴 때마다 어긋나는 시각, 선택지 앞에서 망설인 시간.
 
 define config.rollback_enabled = False      # 되감기 금지: 시간은 되돌아가지 않는다
+define config.rollback_length = 32          # 저장/불러오기에 필요한 최근 기록만 유지
 define config.has_autosave = False
 define config.default_text_cps = 40         # 기본 글자 속도 (플레이테스트로 보정)
 define config.afm_characters = 250
@@ -66,10 +67,13 @@ init python:
 
     def clock_fn(st, at):
         if store.part_start is None:
-            return Text(""), 0.5
-        s = max(0, int(mia_elapsed() + store.clock_offset))
+            return Text(""), None
+        elapsed = max(0.0, mia_elapsed() + store.clock_offset)
+        s = int(elapsed)
         style = screen_director.current
-        return Text("%02d:%02d" % (s // 60, s % 60), font="mia", size=style["clock_size"], color=style["clock_color"]), 0.25
+        # The displayed second stays identical until the next boundary.
+        delay = None if _mia_cue_tool_open is not None else max(.03, 1.0 - (elapsed - s))
+        return Text("%02d:%02d" % (s // 60, s % 60), font="mia", size=style["clock_size"], color=style["clock_color"]), delay
 
     def mia_check():
         if store.part_start is None or _mia_cue_tool_open is not None:

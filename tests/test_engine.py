@@ -1,9 +1,10 @@
 """Behavior tests with a controllable clock and observable audio backend."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'game' / 'python-packages'))
-from mia_cue.engine import CueEngine, CueError, audio_spec
+from mia_cue.engine import CueEngine, CueError, audio_spec, warm_audio_files
 
 
 class Clock:
@@ -47,6 +48,106 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(self.e.crossfade('missing'))
         self.assertIn(h, self.e.active)
         self.assertEqual(self.e.history[-1]['kind'], 'missing')
+
+    def test_audio_warmup_deduplicates_paths_and_stays_within_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'a.ogg').write_bytes(b'a' * 100)
+            (root / 'b.ogg').write_bytes(b'b' * 200)
+            paths = ('missing.ogg', 'a.ogg', 'a.ogg', 'b.ogg')
+            self.assertEqual(warm_audio_files(directory, paths, budget=150), 150)
+            self.assertEqual(warm_audio_files(directory, paths, budget=500), 300)
+
+    def test_backend_failure_does_not_cut_existing_music(self):
+        old = self.e.play('a')
+        original_play = self.backend.play
+        def fail_after_start(channel, files, **kwargs):
+            original_play(channel, files, **kwargs)
+            raise OSError('decoder failure')
+        self.backend.play = fail_after_start
+        self.assertIsNone(self.e.crossfade('b'))
+        self.assertIn(old, self.e.active)
+        self.assertTrue(self.backend.on[self.e.active[old]['channel']])
+        self.assertEqual(sum(self.backend.on.values()), 1)
+
+    def test_stop_all_fades_each_channel_once(self):
+        h = self.e.play('s')
+        channel = self.e.active[h]['channel']
+        self.e.stop_all(fadeout=1)
+        self.assertEqual(self.backend.calls.count(('stop', channel, 1.0)), 1)
+
+    def test_pause_stop_releases_channel_immediately(self):
+        h = self.e.play('s')
+        self.e.pause('sfx')
+        channel = self.e.active[h]['channel']
+        self.e.stop(h, fadeout=1)
+        self.assertNotIn(channel, self.e.retiring)
+        self.assertIn(('stop', channel, 0), self.backend.calls)
+
+    def test_preview_timeout_uses_wall_clock_when_transport_paused(self):
+        self.e.pause_all()
+        h = self.e.preview('s')
+        self.backend.on[self.e.active[h]['channel']] = False
+        self.clock.advance(1.1); self.e.tick()
+        self.assertNotIn(h, self.e.active)
+
+    def test_preview_fade_releases_channel_during_transport_pause(self):
+        self.e.pause_all()
+        h = self.e.preview('s')
+        ch = self.e.active[h]['channel']
+        self.e.stop(h, fadeout=.25)
+        self.clock.advance(.3); self.e.tick()
+        self.assertNotIn(ch, self.e.retiring)
+
+    def test_numeric_schedule_delay_is_normalized_before_logging(self):
+        self.e.schedule('0.5', 's')
+        self.clock.advance(.6); self.e.tick()
+        self.assertTrue(self.e.active)
+
+    def test_numeric_scene_values_are_normalized_before_play(self):
+        self.e.register('layer', files=['s.ogg'], bus='foley', loop=True)
+        doc = self.e.document()
+        doc['scenes']['room'] = {
+            'tension': '.5',
+            'layers': [{'cue': 'layer', 'gain': '.6', 'floor': '.2', 'pan': '.1'}],
+            'emitters': [{'cues': ['s'], 'first': ['.1', '.1'], 'interval': ['1', '1']}],
+        }
+        self.e.load(doc); self.e.scene('room')
+        self.assertAlmostEqual(self.e.tension, .5)
+        self.clock.advance(.2); self.e.tick()
+        self.assertTrue(any(a['id'] == 's' for a in self.e.active.values()))
+
+    def test_immediate_stop_clears_matching_fade_tail(self):
+        h = self.e.play('s')
+        ch = self.e.active[h]['channel']
+        self.e.stop(h, fadeout=3)
+        self.e.stop(h, fadeout=0)
+        self.assertNotIn(ch, self.e.retiring)
+        self.assertIn(('stop', ch, 0), self.backend.calls)
+
+    def test_gain_update_only_touches_matching_channel(self):
+        a = self.e.play('a'); b = self.e.play('s')
+        calls = []
+        self.backend.volume = lambda ch, value, seconds: calls.append((ch, value, seconds))
+        self.e.set_gain(b, .25, seconds=.5)
+        self.assertEqual(calls, [(self.e.active[b]['channel'], .2, .5)])
+        self.assertEqual(self.e.active[a]['definition']['gain'], .5)
+
+    def test_mix_skips_identical_targets_but_can_accelerate_ramp(self):
+        h = self.e.play('a')
+        ch = self.e.active[h]['channel']
+        calls = []
+        self.backend.volume = lambda *args: calls.append(args)
+        self.e.set_master(.8)
+        self.e.set_gain(h, .5)
+        self.assertEqual(calls, [])
+        self.e.set_gain(h, .25, seconds=1)
+        self.e.set_gain(h, .25, seconds=1)
+        self.assertEqual(calls, [(ch, .2, 1)])
+        self.e.set_gain(h, .25, seconds=0)
+        self.assertEqual(calls, [(ch, .2, 1), (ch, .2, 0)])
+        self.e.set_gain(h, .25, seconds=0)
+        self.assertEqual(len(calls), 2)
 
     def test_crossfade_uses_different_channel_and_keeps_tail(self):
         h = self.e.play('a'); old = self.e.active[h]['channel']

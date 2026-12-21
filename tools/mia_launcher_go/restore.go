@@ -101,7 +101,9 @@ func restoreArchive(archive, manifestJSON, sig, pk []byte, destDir string, onPro
 		totalBytes += e.Size
 	}
 
-	zr, err := zstd.NewReader(bytes.NewReader(archive))
+	// The installer streams one archive. A single decoder avoids several
+	// compressed/decompressed blocks accumulating on low-memory laptops.
+	zr, err := zstd.NewReader(bytes.NewReader(archive), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 	if err != nil {
 		return err
 	}

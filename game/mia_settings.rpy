@@ -7,20 +7,44 @@ default persistent.mia_hide_clock = False
 default persistent.mia_text_scale = 1.0
 default persistent.mia_box_dark = False
 default persistent.mia_jolt_soft = False
-default persistent.mia_lite = False
+default persistent.mia_lite = True
 
 ## ---------- 가벼운 모드: 오래된 노트북·내장 그래픽에서도 버겁지 않게 ----------
 ##   화면 30프레임 제한, 제목 화면 장식 애니메이션 끔, 울림(리버브) 효과를 끄고 마른 소리로,
-##   이미지 캐시를 줄여 메모리 절약(다음 실행부터). 이야기·소리·선택은 그대로.
+##   이미지·화면 캐시를 줄여 메모리 절약. 이야기·소리·선택은 그대로.
 init 1 python:
-    if persistent.mia_lite:
-        config.image_cache_size_mb = 96
-        config.predict_statements = 8
+    _mia_menu_transitions = (getattr(config, "enter_transition", None),
+                             getattr(config, "exit_transition", None),
+                             getattr(config, "intra_transition", None))
+
+    def mia_performance_limits(lite):
+        # MIA's text-based screens rarely use more than a few image textures.
+        config.image_cache_size_mb = 32 if lite else 64
+        config.screen_cache_size = 1 if lite else 2
+        config.predict_statements = 8 if lite else 32
+        _preferences.gl_framerate = 30 if lite else None
+        _preferences.gl_powersave = True
+        # Game-menu transitions don't carry narrative timing.
+        config.enter_transition, config.exit_transition, config.intra_transition = ((None, None, None)
+            if lite else _mia_menu_transitions)
+
+    # Persistent defaults may not have been applied during early init.
+    mia_performance_limits(persistent.mia_lite is not False)
 
 init python:
     def mia_apply_lite():
-        _preferences.gl_framerate = 30 if persistent.mia_lite else None
-        _preferences.gl_powersave = True
+        mia_performance_limits(bool(persistent.mia_lite))
+        try:
+            display = getattr(renpy, "display", None)
+            cache = getattr(getattr(display, "im", None), "cache", None)
+            if cache is not None:
+                # Recalculate the limit without evicting the current frame.
+                cache.init()
+                cache.cleanout()
+            channels = [a["channel"] for a in list(cue.active.values()) + list(cue.retiring.values())]
+            cue.backend.refresh_effects(channels)
+        except Exception as exc:
+            cue.log("error", "성능 모드 갱신 실패: %s" % exc)
 
     config.start_callbacks.append(mia_apply_lite)
 
@@ -176,7 +200,7 @@ screen mia_pref_general():
                 use mui_opts("화면 번쩍임", [("켜기", SetField(persistent, "mia_no_flash", False)), ("끄기", SetField(persistent, "mia_no_flash", True))])
                 use mui_opts("화면 흔들림", [("켜기", SetField(persistent, "mia_no_shake", False)), ("끄기", SetField(persistent, "mia_no_shake", True))])
                 use mui_opts("시계 표시", [("켜기", SetField(persistent, "mia_hide_clock", False)), ("끄기", SetField(persistent, "mia_hide_clock", True))])
-                use mui_opts("성능", [("보통", [SelectedIf(not persistent.mia_lite), SetField(persistent, "mia_lite", False), Preference("gl framerate", None)]), ("가볍게", [SelectedIf(persistent.mia_lite), SetField(persistent, "mia_lite", True), Preference("gl framerate", 30)])])
+                use mui_opts("성능", [("보통", [SelectedIf(not persistent.mia_lite), SetField(persistent, "mia_lite", False), Function(mia_apply_lite)]), ("가볍게", [SelectedIf(persistent.mia_lite), SetField(persistent, "mia_lite", True), Function(mia_apply_lite)])])
                 if persistent.mia_lite:
                     text "가볍게: 30프레임, 장식 애니메이션·울림 효과 끔." style "mui_note"
 

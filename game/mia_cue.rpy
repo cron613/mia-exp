@@ -11,16 +11,31 @@ init -20 python:
     _cue_spaces = mia_import("mia_cue.spaces") if _cue_pkg is not None else None
     if _cue_pkg is not None and _cue_spaces is not None:
         from mia_cue import CueEngine, CueError, BUS_LAYOUT, EFFECTS
-        from mia_cue.engine import normalize as _cue_normalize
+        from mia_cue.engine import normalize as _cue_normalize, start_audio_warmup as _cue_start_warmup
         from mia_cue.spaces import merge_overrides as _cue_merge
     else:   ## 소리 엔진이 없으면 소리 없이 (game/mia_fallback.rpy)
         CueEngine, CueError, BUS_LAYOUT, EFFECTS = MiaNull, MiaFallbackError, [], []
         _cue_normalize = lambda key, value: value
+        _cue_start_warmup = lambda root, paths: None
         _cue_merge = lambda doc, saved, previous=None, normalize=None: doc
 
     class MiaRenpyAudio:
         def __init__(self):
             self._effect_names = {}
+            self._effect_cutoffs = {}
+            self._warmup_started = False
+        def prewarm(self, definitions):
+            if self._warmup_started or renpy.emscripten or renpy.mobile:
+                return
+            root = getattr(config, "gamedir", None)
+            if not isinstance(root, (str, _cue_os.PathLike)) or not root:
+                return
+            self._warmup_started = True
+            # The assets are compressed on disk. Let the OS cache the bytes
+            # while the warning/title is visible; the native mixer decodes them.
+            paths = tuple(dict.fromkeys(path for definition in definitions.values()
+                                        for path in definition["files"] + definition["fallback"]))
+            _cue_start_warmup(root, paths)
         def register(self, channel, mixer):
             renpy.music.register_channel(channel, mixer, loop=False, stop_on_mute=False, tight=True)
         def exists(self, path):
@@ -42,6 +57,7 @@ init -20 python:
             return renpy.music.get_pos(channel=channel)
         def effect(self, channel, name, cutoff=None):
             self._effect_names[channel] = name
+            self._effect_cutoffs[channel] = cutoff
             if not hasattr(renpy.music, "set_audio_filter"):
                 return name == "dry"
             af = renpy.audio.filter
@@ -72,9 +88,21 @@ init -20 python:
         def lowpass(self, channel, frequency):
             return self.effect(channel, self._effect_names.get(channel, "dry"), cutoff=frequency)
 
+        def refresh_effects(self, channels):
+            # A performance-mode change also updates already playing sounds.
+            for channel in channels:
+                self.effect(channel, self._effect_names.get(channel, "dry"),
+                            cutoff=self._effect_cutoffs.get(channel))
+
     cue = CueEngine(MiaRenpyAudio())
     _mia_cue_tool_open = None
     _mia_cue_was_menu = False
+
+    def cue_warmup():
+        try:
+            cue.backend.prewarm(cue.cues)
+        except Exception as exc:
+            cue.log("error", "음원 미리 읽기 실패: %s" % exc)
 
     def cue_user_dir():
         return _cue_os.path.join(config.savedir, "mia_cue")
@@ -348,6 +376,7 @@ init -20 python:
 
     cue_studio = MiaCueStudio()
     cue_reload()
+    config.start_callbacks.append(cue_warmup)
     config.periodic_callbacks.append(cue_tick)
     config.after_load_callbacks.append(cue_after_load)
     config.overlay_screens.append("mia_cue_hotkey")

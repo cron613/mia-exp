@@ -11,7 +11,6 @@ init -10 python:
     except Exception as _event_exc:
         mia_log("주의", "사건 소리 설정(events.json)을 읽지 못했어요.", ["%s: %s" % (type(_event_exc).__name__, _event_exc)],
                 did="사건 소리 없이 진행해요.", check="game/audio/events.json 이 온전한지 (설정 › 기록 › 「파일 검사」)")
-        evt = EventRack(cue)
     perception = PerceptionDirector(evt)
 
     def mia_event_tick():

@@ -31,11 +31,12 @@ init python:
     import time as _mia_t
 
     def mia_title_clock(st, at):
-        lt = _mia_t.localtime()
+        now = _mia_t.time()
+        lt = _mia_t.localtime(now)
         ampm = "오전" if lt.tm_hour < 12 else "오후"
         h12 = lt.tm_hour % 12 or 12
         return Text("17일   %s %d:%02d" % (ampm, h12, lt.tm_min), font="mia", size=16,
-                    color="#c9c4d6", outlines=[(2, "#070a1e", 0, 0)], kerning=1.5), 1.0
+                    color="#c9c4d6", outlines=[(2, "#070a1e", 0, 0)], kerning=1.5), max(.03, 60 - lt.tm_sec - now % 1)
 
 style mia_tm_button:
     xalign 0.5
@@ -90,7 +91,7 @@ screen mia_title():
 
     ## 가운데: 큰 제목
     if persistent.mia_lite:
-        add "gui/mia_logo.png" xalign 0.5 ypos 22 at mia_title_in(0.0, 1.0)
+        add "gui/mia_logo.png" xalign 0.5 ypos 22
     else:
         add "gui/mia_logo.png" xalign 0.5 ypos 22 at mia_logo_live
 
@@ -98,7 +99,7 @@ screen mia_title():
         xalign 0.5
         ypos 318
         spacing 4
-        at mia_title_in(1.0)
+        at (Transform() if persistent.mia_lite else mia_title_in(1.0))
         hbox:
             xalign 0.5
             spacing 14
@@ -115,7 +116,7 @@ screen mia_title():
         xalign 0.5
         ypos 392
         spacing 0
-        at mia_title_in(1.6, 1.0)
+        at (Transform() if persistent.mia_lite else mia_title_in(1.6, 1.0))
         use mia_title_item("입학", Start(), "audio/mia_original/bell_normal.ogg")
         use mia_title_item("기록 열람", ShowMenu("load"))
         use mia_title_item("설정", ShowMenu("preferences"))

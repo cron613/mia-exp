@@ -183,20 +183,20 @@ def main():
     def clip(id, name, at, gain=.6, duration=None, **kw):
         length = min(assets[name]['duration'], 52-at) if duration is None else duration
         c = dict(id=id, cue='suspense.'+name, at=round(at, 4), duration=round(length, 4),
-                 gain=gain, pan=0, attack=.005, release=.06)
+                 gain=round(min(1.0, gain * 1.3), 3), pan=0, attack=.005, release=.06)
         c.update(kw); clips.append(c)
     def bed(id, at, duration, points):
         clip(id, 'air', at, .65, duration=duration, loop=True, attack=.45, release=.35,
              automation={'gain':{'parameter':'Timeline', 'points':points}})
-    bed('room_before', 0, 11.1, [[0,.85],[8.5,.65],[10.4,.04],[11.1,0]])
+    bed('room_before', 0, 15.8, [[0,.85],[8.5,.65],[10.4,.1],[15.8,.1]])
     # An own-shoe cadence establishes a pattern. The other gait has its own timing.
     for i in range(12):
         clip('own_%02d'%i, 'own_'+str(i%2), 1.0+i*.68, .47)
     for i, at in enumerate((4.65, 5.53, 6.41, 7.29, 8.17, 9.05, 10.0)):
         clip('follower_%02d'%i, 'other_mid_'+str(i%2), at, .54 if i<5 else .72)
-    # No action and no bed from the last decay to the latch.
+    # Only low room tone remains from the last footstep decay to the latch.
     clip('distant_latch', 'latch', 14.4, .70)
-    bed('room_return', 15.7, 13.4, [[0,.3],[15.7,.3],[25,.32],[28.6,.08],[29.1,0]])
+    bed('room_return', 15.7, 36.3, [[0,.3],[15.7,.3],[25,.32],[28.6,.08],[29.1,.07],[34,.12],[44,.1],[52,.1]])
     approaches = [(16.1,'far'), (17.8,'far'), (19.3,'far'),
                   (20.8,'mid'), (22.1,'mid'), (23.3,'mid'),
                   (24.45,'near'), (25.5,'near'), (26.5,'near'),
@@ -223,7 +223,7 @@ def main():
     bank['events'] = {'perception.encounter':encounter,
                       **{k:v for k,v in bank['events'].items() if k!='perception.encounter'}}
     bank['default_demo'] = 'perception.encounter'
-    bank['version'] = '1.1'
+    bank['version'] = '1.2'
     bank['snapshots']['encounter_focus'] = dict(attack=.3, release=.8,
                                                 buses={'music':0,'ambience':.04,'foley':0})
     bank_path.write_text(json.dumps(bank, ensure_ascii=False, indent=2)+'\n')

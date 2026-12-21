@@ -7,40 +7,57 @@ import collections
 import copy
 import math
 import random
+from bisect import bisect_left
+from operator import itemgetter
 from .engine import CueError, number, BUS_LAYOUT
+
+LINEAR_CURVE_LIMIT = 16
+_CURVE_X = itemgetter(0)
 
 
 def curve(points, x):
     if x <= points[0][0]: return points[0][1]
-    for a, b in zip(points, points[1:]):
-        if x <= b[0]:
-            t = (x-a[0])/(b[0]-a[0])
-            return a[1]+(b[1]-a[1])*t
-    return points[-1][1]
+    if len(points) > LINEAR_CURVE_LIMIT:
+        # CPython's native bisect is faster than scanning longer curves.
+        index = bisect_left(points, x, key=_CURVE_X)
+        if index == len(points):return points[-1][1]
+        a, b = points[index-1], points[index]
+    else:
+        iterator = iter(points)
+        a = next(iterator)
+        for b in iterator:
+            if x <= b[0]:break
+            a = b
+        else:return points[-1][1]
+    t = (x-a[0])/(b[0]-a[0])
+    return a[1]+(b[1]-a[1])*t
 
 
 def validate_bank(doc, cues):
     if not isinstance(doc, dict) or doc.get('schema') != 1 or doc.get('kind') != 'mia_event_bank':
         raise CueError('schema=1, kind=mia_event_bank가 필요합니다.')
     d=copy.deepcopy(doc)
-    parameters=d.get('parameters', {})
+    parameters=d.setdefault('parameters', {})
     if not isinstance(parameters,dict):raise CueError('parameters는 객체입니다.')
     for name,p in parameters.items():
         lo=number(p.get('min',0),name,-100000,100000)
         hi=number(p.get('max',1),name,lo,100000)
         if hi==lo:raise CueError('매개변수 범위가 0입니다.')
-        number(p.get('default',lo),name,lo,hi)
-        number(p.get('smooth',.2),'smooth',0,20)
+        if 'min' in p:p['min'] = lo
+        if 'max' in p:p['max'] = hi
+        if 'default' in p:p['default'] = number(p['default'],name,lo,hi)
+        if 'smooth' in p:p['smooth'] = number(p['smooth'],'smooth',0,20)
         if p.get('scope','global') not in ('global','local'):raise CueError('scope는 global/local입니다.')
-    events=d.get('events',{})
+    events=d.setdefault('events',{})
     if not isinstance(events,dict):raise CueError('events는 객체입니다.')
     for name,e in events.items():
         duration=number(e.get('duration',24),'duration',.05,600)
         e['duration']=duration
-        number(e.get('release',.4),'release',0,20)
+        if 'release' in e:e['release'] = number(e['release'],'release',0,20)
         n=number(e.get('max_instances',1),'max_instances',1,32)
         if int(n)!=n:raise CueError('max_instances는 정수입니다.')
-        clips=e.get('clips',[])
+        if 'max_instances' in e:e['max_instances'] = int(n)
+        clips=e.setdefault('clips',[])
         if not isinstance(clips,list) or len(clips)>512:raise CueError('이벤트 클립은 최대 512개입니다.')
         ids=set()
         for i,c in enumerate(clips):
@@ -54,8 +71,8 @@ def validate_bank(doc, cues):
             choices=c.get('choices',[]) or ([c['cue']] if 'cue' in c else [])
             if not isinstance(choices,list) or not choices or any(k not in cues for k in choices):raise CueError('클립의 CUE를 확인하세요.')
             if c.get('bus',cues[choices[0]]['bus']) not in BUS_LAYOUT:raise CueError('알 수 없는 버스')
-            for key,lo,hi,default in [('gain',0,1,.5),('pan',-1,1,0),('probability',0,1,1),('jitter',0,2,0),('source_start',0,600,0),('attack',0,20,.03),('release',0,20,.15)]:
-                number(c.get(key,default),key,lo,hi)
+            for key,lo,hi in [('gain',0,1),('pan',-1,1),('probability',0,1),('jitter',0,2),('source_start',0,600),('attack',0,20),('release',0,20)]:
+                if key in c:c[key] = number(c[key],key,lo,hi)
             for property,a in c.get('automation',{}).items():
                 if property not in ('gain','pan','cutoff','distance'):raise CueError('알 수 없는 자동화: '+property)
                 param=a.get('parameter')
@@ -67,24 +84,27 @@ def validate_bank(doc, cues):
                     if not isinstance(pair,list) or len(pair)!=2:raise CueError('자동화 점은 [x,y]입니다.')
                     x=number(pair[0],'curve x',parameters[param].get('min',0),parameters[param].get('max',1))
                     limits={'gain':(0,1),'pan':(-1,1),'cutoff':(80,20000),'distance':(0,100)}[property]
-                    number(pair[1],'curve y',*limits)
+                    pair[0], pair[1] = x, number(pair[1],'curve y',*limits)
                     if previous is not None and x<=previous:raise CueError('자동화 x는 증가해야 합니다.')
                     previous=x
             if c.get('jitter_parameter') and c['jitter_parameter'] not in parameters:raise CueError('시각 변형 매개변수가 없습니다.')
             condition=c.get('condition')
             if condition:
                 if condition.get('parameter') not in parameters:raise CueError('조건 매개변수가 없습니다.')
-                number(condition.get('min',-100000),'condition min',-100000,100000)
-                number(condition.get('max',100000),'condition max',condition.get('min',-100000),100000)
-    for bus,gain in d.get('mixer',{}).get('bus_gains',{}).items():
+                lo = number(condition.get('min',-100000),'condition min',-100000,100000)
+                if 'min' in condition:condition['min'] = lo
+                if 'max' in condition:condition['max'] = number(condition['max'],'condition max',lo,100000)
+    bus_gains = d.get('mixer',{}).get('bus_gains',{})
+    for bus,gain in bus_gains.items():
         if bus not in BUS_LAYOUT:raise CueError('이벤트 믹서 버스가 없습니다.')
-        number(gain,'event bus gain',0,1)
-    snapshots=d.get('snapshots',{})
+        bus_gains[bus] = number(gain,'event bus gain',0,1)
+    snapshots=d.setdefault('snapshots',{})
     for name,s in snapshots.items():
-        number(s.get('attack',.2),'snapshot attack',0,20);number(s.get('release',.5),'snapshot release',0,20)
+        if 'attack' in s:s['attack'] = number(s['attack'],'snapshot attack',0,20)
+        if 'release' in s:s['release'] = number(s['release'],'snapshot release',0,20)
         for bus,gain in s.get('buses',{}).items():
             if bus not in BUS_LAYOUT:raise CueError('스냅샷 버스가 없습니다.')
-            number(gain,'snapshot gain',0,1)
+            s['buses'][bus] = number(gain,'snapshot gain',0,1)
     for e in events.values():
         if any(s not in snapshots for s in e.get('snapshots',[])):raise CueError('스냅샷이 없습니다.')
     return d
@@ -95,6 +115,7 @@ class EventRack:
         self.engine=engine;self.rng=rng or random.Random()
         self.bank={'schema':1,'kind':'mia_event_bank','parameters':{},'events':{},'snapshots':{}}
         self.parameters={};self.targets={};self.instances={};self.snapshots={}
+        self._snapshot_mix_pending = False
         self.serial=0;self.last_time=engine.now();self.profile=collections.deque(maxlen=1200)  # 최근 1200칸만(목록 복사 없이)
         self.global_budget=24
         engine.callbacks['stop_all'].append(self.panic)
@@ -147,7 +168,9 @@ class EventRack:
 
     def _cycle_schedule(self,ins):
         rng=ins['rng'];ins['schedule']={};ins['jitter_units']={}
+        ins['remaining_clips']={}
         for c in ins['definition']['clips']:
+            ins['remaining_clips'][c['id']] = c
             unit=rng.uniform(-1,1);ins['jitter_units'][c['id']]=unit
             factor=self._value(ins,c['jitter_parameter']) if c.get('jitter_parameter') else 1
             at=c.get('at',0)+unit*c.get('jitter',0)*factor
@@ -161,22 +184,45 @@ class EventRack:
         else:s['owners'].pop(owner,None)
 
     def _mix_snapshots(self,dt):
+        previous = self.engine.bus_mods.get('event_snapshots')
+        if not self.snapshots and previous is None and not self._snapshot_mix_pending:
+            return
         values={b:1. for b in BUS_LAYOUT}
         for name,state in list(self.snapshots.items()):
             definition=self.bank['snapshots'][name];target=max(state['owners'].values(),default=0)
             duration=definition.get('attack',.2) if target>state['value'] else definition.get('release',.5)
             delta=dt/duration if duration else 1
             state['value']+=max(-delta,min(delta,target-state['value']))
+            if not state['owners'] and state['value']<=.00001:
+                del self.snapshots[name]
+                continue
             for bus,gain in definition.get('buses',{}).items():values[bus]*=1+(gain-1)*state['value']
-            if not state['owners'] and state['value']<=.00001:del self.snapshots[name]
-        self.engine.bus_mods['event_snapshots']=values
-        self.engine._mix(.05)
+        if not self.snapshots:
+            self.engine.bus_mods.pop('event_snapshots', None)
+        else:
+            self.engine.bus_mods['event_snapshots']=values
+        if values != previous or self._snapshot_mix_pending:
+            old_values = previous or {}
+            changed = {bus for bus, gain in values.items()
+                       if self._snapshot_mix_pending or gain != old_values.get(bus, 1.)}
+            if changed:
+                # A partial backend failure leaves the flag set for the next tick.
+                self._snapshot_mix_pending = True
+                self.engine._mix(.05, buses=changed)
+                self._snapshot_mix_pending = False
 
     def stop(self,target=None,immediate=False,release=None):
         now=self.engine.now()
         for key,ins in list(self.instances.items()):
             if target is not None and target not in (key,ins['name']):continue
             duration=0 if immediate else (ins['definition'].get('release',.4) if release is None else number(release,'release',0,20))
+            if ins['state']=='releasing':
+                if duration:continue
+                for handle in ins['released_handles']:
+                    self.engine.stop(handle,fadeout=0)
+                del self.instances[key]
+                continue
+            ins['released_handles']=[voice['handle'] for voice in ins['voices'].values()]
             for voice in ins['voices'].values():self.engine.stop(voice['handle'],fadeout=duration)
             ins['voices'].clear();ins['state']='releasing';ins['until']=now+duration
             for s in self.snapshots.values():s['owners'].pop(key,None)
@@ -185,15 +231,18 @@ class EventRack:
 
     def panic(self):
         self.stop(immediate=True);self.snapshots.clear()
-        self.engine.bus_mods.pop('event_snapshots',None)
+        if self.engine.bus_mods.pop('event_snapshots',None) is not None or self._snapshot_mix_pending:
+            self._snapshot_mix_pending = True
+            self.engine._mix(.05)
+            self._snapshot_mix_pending = False
 
     def mute_bus(self,instance,bus):
         if instance not in self.instances:return
         ins=self.instances[instance];ins['muted_buses'].add(bus)
-        for c in ins['definition']['clips']:
-            if c.get('bus',self.engine.cues[(c.get('choices') or [c['cue']])[0]]['bus'])==bus:
-                v=ins['voices'].pop(c['id'],None)
-                if v:self.engine.stop(v['handle'],fadeout=.2)
+        for clip_id, voice in list(ins['voices'].items()):
+            if voice['bus']==bus:
+                self.engine.stop(voice['handle'],fadeout=.2)
+                del ins['voices'][clip_id]
 
     def _controls(self, ins, c, age):
         gain=c.get('gain',.5);pan=c.get('pan',0);cutoff=20000.;distance=0.
@@ -219,7 +268,7 @@ class EventRack:
         if condition:
             x=self._value(ins,condition['parameter'])
             if not condition.get('min',-100000)<=x<=condition.get('max',100000):return
-        if ins['rng'].random()>c.get('probability',1):
+        if ins['rng'].random()>=c.get('probability',1):
             self.engine.log('omission',ins['name']+' / '+c['id']);return
         count=sum(len(i['voices']) for i in self.instances.values())
         if count>=self.global_budget:
@@ -229,13 +278,14 @@ class EventRack:
         # Envelope starts at a small gain; the next tick follows the curve.
         h=self.engine.play(cid,bus=bus,gain=gain,pan=pan,loop=c.get('loop',False),fadein=attack if attack<=.075 else 0,fadeout=0,start=self.engine.cues[cid]['start']+c.get('source_start',0),sync=True)
         if h is not None:
-            ins['voices'][c['id']]=dict(handle=h,cue=cid,last=(gain,pan,cutoff),born=self.engine.now())
+            ins['voices'][c['id']]=dict(handle=h,cue=cid,bus=bus,last=(gain,pan,cutoff))
             if cutoff<19500:self.engine.set_lowpass(h,cutoff)
 
     def tick(self):
         now=self.engine.now();dt=max(0,min(1,now-self.last_time));self.last_time=now
         if self.engine.transport_pause_at is not None:return
         for name,target in self.targets.items():
+            if self.parameters[name] == target:continue
             tau=self.bank['parameters'][name].get('smooth',.2)
             alpha=1 if not tau else 1-math.exp(-dt/tau)
             self.parameters[name]+=(target-self.parameters[name])*alpha
@@ -244,6 +294,7 @@ class EventRack:
                 if now>=ins['until']:del self.instances[key]
                 continue
             for name,target in ins['targets'].items():
+                if ins['local'][name] == target:continue
                 tau=self.bank['parameters'][name].get('smooth',.2);alpha=1 if not tau else 1-math.exp(-dt/tau)
                 ins['local'][name]+=(target-ins['local'][name])*alpha
             e=ins['definition'];elapsed=now-ins['started'];duration=e['duration']
@@ -254,26 +305,39 @@ class EventRack:
                 ins['voices'].clear();ins['fired'].clear();ins['cycle']=cycle;self._cycle_schedule(ins)
             pos=elapsed%duration;ins['position']=pos
             if 'Timeline' in ins['local']:ins['local']['Timeline']=pos
-            for c in e['clips']:
-                at=ins['schedule'][c['id']]
-                if c.get('jitter_parameter') and c['id'] not in ins['fired']:
-                    at=max(0,min(duration-c['duration'],c['at']+ins['jitter_units'][c['id']]*c.get('jitter',0)*self._value(ins,c['jitter_parameter'])))
-                    ins['schedule'][c['id']]=at
+            # Up to 512 clips per instance; completed clips leave the tick loop
+            # until a new cycle is scheduled.
+            remaining = ins['remaining_clips']
+            fired, voices, schedule = ins['fired'], ins['voices'], ins['schedule']
+            for clip_id, c in list(remaining.items()):
+                at=schedule[clip_id]
+                if c.get('jitter_parameter') and clip_id not in fired:
+                    at=max(0,min(duration-c['duration'],c['at']+ins['jitter_units'][clip_id]*c.get('jitter',0)*self._value(ins,c['jitter_parameter'])))
+                    schedule[clip_id]=at
                 age=pos-at
-                if c['id'] not in ins['fired'] and age>=0:
-                    ins['fired'].add(c['id'])
+                if clip_id not in fired and age>=0:
+                    fired.add(clip_id)
                     if age<c['duration']:self._fire(ins,c,age)
-                voice=ins['voices'].get(c['id'])
+                    if clip_id not in voices:del remaining[clip_id]
+                    continue
+                voice=voices.get(clip_id)
                 if voice:
                     h=voice['handle']
                     if age>=c['duration'] or h not in self.engine.active:
-                        self.engine.stop(h,fadeout=.02);ins['voices'].pop(c['id'],None);continue
-                    if voice['born']==now:continue
+                        self.engine.stop(h,fadeout=.02)
+                        del voices[clip_id]
+                        del remaining[clip_id]
+                        continue
                     gain,pan,cutoff=self._controls(ins,c,age);old=voice['last']
                     if abs(gain-old[0])>.001:self.engine.set_gain(h,gain,seconds=.045)
+                    else:gain=old[0]
                     if abs(pan-old[1])>.002:self.engine.set_pan(h,pan,seconds=.045)
+                    else:pan=old[1]
                     if abs(cutoff-old[2])>35:self.engine.set_lowpass(h,cutoff)
+                    else:cutoff=old[2]
                     voice['last']=(gain,pan,cutoff)
+                elif clip_id in fired:
+                    del remaining[clip_id]
         self._mix_snapshots(dt)
         self.profile.append(dict(time=now,instances=len(self.instances),voices=sum(len(i['voices']) for i in self.instances.values())))
 

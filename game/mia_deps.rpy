@@ -22,6 +22,7 @@ init -990 python:
         dict(name="mia_cue.director", kind="모듈", target="mia_cue.director", feature="화면 감독", without="모든 장면을 기본 화면으로"),
         dict(name="mia_cue.director_ai", kind="모듈", target="mia_cue.director_ai", feature="화면 감독 AI 조작", without="외부 AI 조작만 빠짐(개발용)"),
         dict(name="mia_letter", kind="모듈", target="mia_letter", feature="편지", without="편지만 남기지 않고 이야기는 끝까지"),
+        dict(name="mia_authz", kind="모듈", target="mia_authz", feature="편지 접근 확인", without="접근 확인 모듈 없이 편지 기능을 계속 사용"),
         dict(name="subprocess", kind="모듈", target="subprocess", feature="메모장 창", without="게임 화면이 메모장이 됨"),
         dict(name="pygame_sdl2", kind="모듈", target="pygame_sdl2", feature="메모장 창", without="메모장 창을 맨 앞으로 데려오지 못함"),
         dict(name="ctypes", kind="모듈", target="ctypes", feature="메모장 창", without="메모장 창을 맨 앞으로 데려오지 못함(Windows)"),

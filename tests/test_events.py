@@ -30,6 +30,91 @@ class EventTests(unittest.TestCase):
         self.r.parameter('Tension',1);self.advance(.2)
         self.assertGreater(self.r.parameters['Tension'],0);self.assertLess(self.r.parameters['Tension'],1)
         with self.assertRaises(CueError):self.r.parameter('Tension',2)
+
+    def test_long_curve_uses_correct_interpolation_and_endpoints(self):
+        points = [[i, i * .25] for i in range(512)]
+        for x, expected in [(-1, 0), (0, 0), (127.5, 31.875), (511, 127.75), (999, 127.75)]:
+            self.assertEqual(curve(points, x), expected)
+
+    def test_stable_snapshot_does_not_repeat_volume_commands(self):
+        self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
+        self.e.play('bed'); self.r.snapshot('focus'); self.advance(.3)
+        calls = []
+        self.backend.volume = lambda *args: calls.append(args)
+        self.advance(.05)
+        self.assertEqual(calls, [])
+        self.r.panic()
+        self.assertTrue(calls)
+
+    def test_snapshot_only_updates_affected_bus(self):
+        self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
+        bed = self.e.play('bed'); self.e.play('a')
+        calls = []
+        self.backend.volume = lambda ch, *args: calls.append(ch)
+        self.r.snapshot('focus'); self.advance(.1)
+        self.assertEqual(calls, [self.e.active[bed]['channel']])
+
+    def test_slow_automation_accumulates_until_threshold(self):
+        clip = self.bank['events']['test']['clips'][0]
+        clip.update(attack=0, release=0)
+        self.r.load(self.bank)
+        instance = self.r.start('test')
+        handle = self.r.instances[instance]['voices']['layer']['handle']
+        original = self.e.active[handle]['definition']['gain']
+        for i in range(1, 11):
+            self.r.parameter('Tension', i * .0005, immediate=True)
+            self.advance(.05)
+        self.assertGreater(self.e.active[handle]['definition']['gain'], original + .001)
+
+    def test_empty_bank_uses_optional_defaults(self):
+        self.assertEqual(self.r.load({'schema':1, 'kind':'mia_event_bank'}), 0)
+        self.advance(.05)
+        self.assertEqual(self.r.parameters, {})
+
+    def test_numeric_strings_are_normalized_during_bank_load(self):
+        self.bank['parameters']['Tension'].update(min='0', max='1', default='.4', smooth='.2')
+        self.bank['events']['test']['max_instances'] = '2'
+        clip = self.bank['events']['test']['clips'][0]
+        clip.update(gain='.8', attack='.2', release='.2')
+        clip['automation']['gain']['points'] = [['0', '.1'], ['1', '1']]
+        self.bank['snapshots']['focus']['buses']['music'] = '.2'
+        self.r.load(self.bank)
+        self.r.start('test'); self.r.snapshot('focus'); self.advance(.3)
+        self.assertAlmostEqual(self.r.parameters['Tension'], .4)
+        self.assertTrue(self.e.active)
+
+    def test_snapshot_retries_failed_mixer_update(self):
+        self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
+        h = self.e.play('bed'); self.r.snapshot('focus')
+        original_volume = self.backend.volume
+        def fail(*args):raise OSError('temporary mixer failure')
+        self.backend.volume = fail
+        self.clock.advance(.3)
+        with self.assertRaises(OSError):self.r.tick()
+        self.backend.volume = original_volume
+        self.advance(.05)
+        self.assertAlmostEqual(self.backend.gains[self.e.active[h]['channel']], self.e._bus_gain('music') * .7)
+
+    def test_snapshot_recovers_partial_update_when_released(self):
+        self.bank['snapshots']['focus']['buses']['foley'] = .2
+        self.r.load(self.bank)
+        self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
+        bed = self.e.play('bed'); layer = self.e.play('s')
+        bed_channel = self.e.active[bed]['channel']
+        layer_channel = self.e.active[layer]['channel']
+        original_volume = self.backend.volume
+        def fail_foley(ch, value, seconds):
+            if ch == layer_channel:raise OSError('temporary mixer failure')
+            original_volume(ch, value, seconds)
+        self.r.snapshot('focus'); self.backend.volume = fail_foley
+        self.clock.advance(.3)
+        with self.assertRaises(OSError):self.r.tick()
+        self.assertLess(self.backend.gains[bed_channel], .8 * .7)
+        self.r.snapshot('focus', weight=0)
+        self.backend.volume = original_volume
+        self.advance(.5)
+        self.assertAlmostEqual(self.backend.gains[bed_channel], .8 * .7)
+        self.assertAlmostEqual(self.backend.gains[layer_channel], .8 * .7)
     def test_local_parameters_are_independent(self):
         a=self.r.start('test');b=self.r.start('test');self.r.parameter('Local',.8,instance=a,immediate=True)
         self.assertEqual(self.r.instances[a]['local']['Local'],.8)
@@ -46,6 +131,36 @@ class EventTests(unittest.TestCase):
         self.assertEqual(self.r.instances[a]['state'],'releasing')
         self.advance(2);self.assertNotIn(a,self.r.instances)
         self.assertFalse([x for x in self.e.history if x['cue']=='a' and x['kind']=='play'])
+
+    def test_panic_stops_an_event_already_fading_out(self):
+        a = self.r.start('test')
+        self.r.stop(a)
+        self.assertTrue(self.e.retiring)
+        self.r.panic()
+        self.assertFalse(self.e.retiring)
+        self.assertFalse(self.r.instances)
+
+    def test_repeated_stop_does_not_extend_release(self):
+        a = self.r.start('test')
+        self.r.stop(a)
+        self.advance(.15); self.r.stop(a)
+        self.advance(.16)
+        self.assertNotIn(a, self.r.instances)
+
+    def test_mute_targets_the_bus_of_the_chosen_variant(self):
+        clip = self.bank['events']['test']['clips'][0]
+        clip.pop('cue'); clip['choices'] = ['s', 'a']
+        self.r.load(self.bank)
+        for seed in range(20):
+            a = self.r.start('test', seed=seed)
+            voice = self.r.instances[a]['voices']['layer']
+            if voice['cue'] == 'a':
+                self.r.mute_bus(a, 'sfx')
+                self.assertNotIn('layer', self.r.instances[a]['voices'])
+                self.assertNotIn(voice['handle'], self.e.active)
+                return
+            self.r.stop(a, immediate=True)
+        self.fail('test seed did not choose the sfx variant')
     def test_global_panic_prevents_restarting_on_later_tick(self):
         self.r.start('test');self.e.stop_all();self.advance(20)
         self.assertFalse(self.r.instances);self.assertFalse(self.e.active)
@@ -62,6 +177,13 @@ class EventTests(unittest.TestCase):
     def test_one_shot_does_not_loop(self):
         self.bank['events']['test']['loop']=False;self.r.load(self.bank);a=self.r.start('test');self.advance(4.2);self.advance(.4)
         self.assertNotIn(a,self.r.instances)
+
+    def test_completed_clip_leaves_tick_loop_until_next_cycle(self):
+        a = self.r.start('test')
+        self.advance(1.1); self.advance(.5)
+        self.assertNotIn('spot', self.r.instances[a]['remaining_clips'])
+        self.advance(2.5)
+        self.assertIn('spot', self.r.instances[a]['remaining_clips'])
     def test_probability_zero_logs_omission(self):
         self.bank['events']['test']['clips'][1]['probability']=0;self.r.load(self.bank)
         self.r.start('test',seed=4);self.advance(1.1)
