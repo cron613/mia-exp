@@ -24,6 +24,9 @@ init 1 python:
         config.predict_statements = 8 if lite else 32
         _preferences.gl_framerate = 30 if lite else None
         _preferences.gl_powersave = True
+        # Filter replacement creates a new DSP chain and crossfades it.
+        # Use a 1% relative deadband with the existing 35 Hz minimum in lite mode.
+        evt.cutoff_relative_threshold = 0.01 if lite else 0.0
         # Game-menu transitions don't carry narrative timing.
         config.enter_transition, config.exit_transition, config.intra_transition = ((None, None, None)
             if lite else _mia_menu_transitions)

@@ -41,7 +41,7 @@ init python:
 style mia_tm_button:
     xalign 0.5
     padding (6, 4, 6, 4)
-    hover_sound "audio/mia_original/tick.ogg"
+    hover_sound mia_hover_sound
     hover_foreground Transform("gui/mia_bell.png", xanchor=1.0, xpos=-10, yalign=0.5)
 
 style mia_tm_item:

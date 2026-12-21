@@ -9,6 +9,9 @@ init -20 python:
     import copy as _cue_copy
     _cue_pkg = mia_import("mia_cue")
     _cue_spaces = mia_import("mia_cue.spaces") if _cue_pkg is not None else None
+    _cue_pcm = mia_import("mia_cue.audio_pcm") if _cue_pkg is not None and not renpy.emscripten else None
+    _cue_pcm_paths = _cue_pcm.load_pcm_variants(renpy.file) if _cue_pcm is not None else {}
+    mia_hover_sound = _cue_pcm_paths.get("audio/mia_original/tick.ogg", "audio/mia_original/tick.ogg")
     if _cue_pkg is not None and _cue_spaces is not None:
         from mia_cue import CueEngine, CueError, BUS_LAYOUT, EFFECTS
         from mia_cue.engine import normalize as _cue_normalize, start_audio_warmup as _cue_start_warmup
@@ -33,7 +36,7 @@ init -20 python:
             self._warmup_started = True
             # The assets are compressed on disk. Let the OS cache the bytes
             # while the warning/title is visible; the native mixer decodes them.
-            paths = tuple(dict.fromkeys(path for definition in definitions.values()
+            paths = tuple(dict.fromkeys(_cue_pcm_paths.get(path, path) for definition in definitions.values()
                                         for path in definition["files"] + definition["fallback"]))
             _cue_start_warmup(root, paths)
         def register(self, channel, mixer):
@@ -41,6 +44,9 @@ init -20 python:
         def exists(self, path):
             return renpy.loadable(path)
         def play(self, channel, files, loop=False, fadein=0, gain=1, sync=False):
+            # Partial-playback specs and loops retain the original stream.
+            if not loop and _cue_pcm_paths:
+                files = [_cue_pcm_paths.get(path, path) for path in files]
             renpy.music.play(files, channel=channel, loop=loop, fadeout=0,
                              fadein=fadein, relative_volume=gain, synchro_start=sync, tight=True)
         def stop(self, channel, fadeout):

@@ -13,7 +13,19 @@ from .engine import CueError, number, BUS_LAYOUT
 
 LINEAR_CURVE_LIMIT = 16
 INDEXED_CLIP_LIMIT = 16
+LOWPASS_BYPASS_HZ = 19500.0
+LOWPASS_MIN_CHANGE_HZ = 35.0
 _CURVE_X = itemgetter(0)
+
+
+def cutoff_update_needed(previous, target, relative_threshold=0.0):
+    """Keep the applied cutoff within the deadband; always handle bypass changes."""
+    if previous >= LOWPASS_BYPASS_HZ:
+        return target < LOWPASS_BYPASS_HZ
+    if target >= LOWPASS_BYPASS_HZ:
+        return True
+    return abs(target - previous) > max(LOWPASS_MIN_CHANGE_HZ,
+                                      previous * relative_threshold)
 
 
 def curve(points, x):
@@ -119,6 +131,7 @@ class EventRack:
         self._compile_native_controls = None
         self._native_point_budget = 0
         self._snapshot_mix_pending = False
+        self.cutoff_relative_threshold = 0.0
         self.serial=0;self.last_time=engine.now();self.profile=collections.deque(maxlen=1200)  # 최근 1200칸만(목록 복사 없이)
         self.global_budget=24
         engine.callbacks['stop_all'].append(self.panic)
@@ -322,7 +335,7 @@ class EventRack:
         h=self.engine.play(cid,bus=bus,gain=gain,pan=pan,loop=c.get('loop',False),fadein=attack if attack<=.075 else 0,fadeout=0,start=self.engine.cues[cid]['start']+c.get('source_start',0),sync=True)
         if h is not None:
             ins['voices'][c['id']]=dict(handle=h,cue=cid,bus=bus,last=(gain,pan,cutoff))
-            if cutoff<19500:self.engine.set_lowpass(h,cutoff)
+            if cutoff < LOWPASS_BYPASS_HZ:self.engine.set_lowpass(h,cutoff)
 
     def tick(self):
         now=self.engine.now();dt=max(0,min(1,now-self.last_time));self.last_time=now
@@ -391,7 +404,8 @@ class EventRack:
                     else:gain=old[0]
                     if abs(pan-old[1])>.002:self.engine.set_pan(h,pan,seconds=.045)
                     else:pan=old[1]
-                    if abs(cutoff-old[2])>35:self.engine.set_lowpass(h,cutoff)
+                    if cutoff != old[2] and cutoff_update_needed(old[2], cutoff, self.cutoff_relative_threshold):
+                        self.engine.set_lowpass(h,cutoff)
                     else:cutoff=old[2]
                     voice['last']=(gain,pan,cutoff)
                 elif clip_id in fired:

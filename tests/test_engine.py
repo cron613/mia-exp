@@ -1,10 +1,12 @@
 """Behavior tests with a controllable clock and observable audio backend."""
+import io
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'game' / 'python-packages'))
 from mia_cue.engine import CueEngine, CueError, audio_spec, warm_audio_files
+from mia_cue.audio_pcm import load_pcm_variants, PCM_SOURCES
 
 
 class Clock:
@@ -57,6 +59,60 @@ class EngineTests(unittest.TestCase):
             paths = ('missing.ogg', 'a.ogg', 'a.ogg', 'b.ogg')
             self.assertEqual(warm_audio_files(directory, paths, budget=150), 150)
             self.assertEqual(warm_audio_files(directory, paths, budget=500), 300)
+
+    def test_pcm_variants_require_matching_source_and_decoded_file(self):
+        game = Path(__file__).resolve().parents[1] / 'game'
+        open_asset = lambda path: (game / path).open('rb')
+        expected = {path: path[:-4] + '.wav' for path in PCM_SOURCES}
+        self.assertEqual(load_pcm_variants(open_asset), expected)
+        for changed in (PCM_SOURCES[0], expected[PCM_SOURCES[0]]):
+            def altered(path):
+                if path == changed:
+                    return io.BytesIO(b'changed audio')
+                return open_asset(path)
+            self.assertEqual(load_pcm_variants(altered),
+                             {k: v for k, v in expected.items() if k != PCM_SOURCES[0]})
+        def missing(path):
+            if path == 'audio/pcm_variants.json':
+                raise FileNotFoundError(path)
+            return open_asset(path)
+        self.assertEqual(load_pcm_variants(missing), {})
+
+    def test_confirmed_loop_polls_less_often_and_finite_voice_polls_every_tick(self):
+        loop = self.e.play('a')
+        finite = self.e.play('s')
+        loop_channel = self.e.active[loop]['channel']
+        finite_channel = self.e.active[finite]['channel']
+        calls = []
+        original = self.backend.playing
+        self.backend.playing = lambda ch: (calls.append(ch), original(ch))[1]
+        self.e.tick()
+        self.clock.advance(.1); self.e.tick()
+        self.assertEqual(calls.count(loop_channel), 1)
+        self.assertEqual(calls.count(finite_channel), 2)
+        self.backend.on[loop_channel] = False
+        self.backend.on[finite_channel] = False
+        self.clock.advance(.1); self.e.tick()
+        self.assertIn(loop, self.e.active)
+        self.assertNotIn(finite, self.e.active)
+        self.clock.advance(.1); self.e.tick()
+        self.assertNotIn(loop, self.e.active)
+        self.assertEqual(calls.count(loop_channel), 2)
+
+    def test_loop_resume_and_seek_force_immediate_poll(self):
+        handle = self.e.play('a')
+        channel = self.e.active[handle]['channel']
+        self.e.tick()
+        self.e.pause('music', True)
+        self.e.pause('music', False)
+        self.backend.on[channel] = False
+        self.e.tick()
+        self.assertNotIn(handle, self.e.active)
+        handle = self.e.play('a')
+        self.e.tick()
+        self.e.seek(handle, .1)
+        self.e.tick()
+        self.assertTrue(self.e.active[handle]['seen'])
 
     def test_backend_failure_does_not_cut_existing_music(self):
         old = self.e.play('a')

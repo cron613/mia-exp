@@ -24,7 +24,7 @@ style mui_pill_button:
     insensitive_background Frame("gui/ui/pill_insensitive.png", 18, 18)
     padding (15, 5, 15, 6)
     xminimum 60
-    hover_sound "audio/mia_original/tick.ogg"
+    hover_sound mia_hover_sound
 
 style mui_pill_button_text:
     font "mia"
@@ -71,7 +71,7 @@ style mui_note:
 
 style mui_nav_button:
     padding (0, 6, 0, 6)
-    hover_sound "audio/mia_original/tick.ogg"
+    hover_sound mia_hover_sound
     hover_foreground Transform("gui/mia_bell.png", zoom=0.55, xanchor=1.0, xpos=-12, yalign=0.5)
     selected_foreground Transform("gui/mia_bell.png", zoom=0.55, xanchor=1.0, xpos=-12, yalign=0.5)
 
@@ -90,7 +90,7 @@ style mui_slot_button:
     hover_background Frame("gui/ui/panel.png", 14, 14)
     padding (12, 12, 12, 12)
     xysize (276, 226)
-    hover_sound "audio/mia_original/tick.ogg"
+    hover_sound mia_hover_sound
 
 style mui_choice_button:
     background Frame("gui/ui/choice_idle.png", 12, 12)
@@ -98,7 +98,7 @@ style mui_choice_button:
     insensitive_background Frame("gui/ui/choice_insensitive.png", 12, 12)
     padding (38, 14, 28, 15)
     xsize 640
-    hover_sound "audio/mia_original/tick.ogg"
+    hover_sound mia_hover_sound
 
 style mui_choice_button_text:
     font "mia"

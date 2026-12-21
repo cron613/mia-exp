@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from test_engine import Backend, Clock
 from mia_cue.engine import CueEngine, CueError
-from mia_cue.events import EventRack, PerceptionDirector, curve, validate_bank
+from mia_cue.events import EventRack, PerceptionDirector, curve, validate_bank, cutoff_update_needed
 
 
 class EventTests(unittest.TestCase):
@@ -115,6 +115,53 @@ class EventTests(unittest.TestCase):
             self.r.parameter('Tension', i * .0005, immediate=True)
             self.advance(.05)
         self.assertGreater(self.e.active[handle]['definition']['gain'], original + .001)
+
+    def test_lowpass_update_respects_deadband_and_bypass(self):
+        for relative in (0.0, .01):
+            for previous in (80., 500.25, 3500., 18000.5, 19495., 19500., 20000.):
+                for target in (80., 535.25, 3535., 18100.5, 19490., 19500., 20000.):
+                    update = cutoff_update_needed(previous, target, relative)
+                    applied = target if update else previous
+                    self.assertEqual(applied >= 19500, target >= 19500)
+                    if target < 19500:
+                        self.assertLessEqual(abs(applied - target), max(35, previous * relative))
+        self.assertTrue(cutoff_update_needed(19495, 19500, .01))
+        self.assertTrue(cutoff_update_needed(19500, 19495, .01))
+        self.assertFalse(cutoff_update_needed(19500, 20000, .01))
+
+    def test_lite_lowpass_accumulates_against_last_applied_frequency(self):
+        clip = self.bank['events']['test']['clips'][0]
+        clip['automation'] = {'cutoff': {'parameter': 'Tension',
+                                        'points': [[0, 18000], [1, 20000]]}}
+        self.r.load(self.bank)
+        self.r.cutoff_relative_threshold = .01
+        calls = []
+        self.backend.lowpass = lambda ch, frequency: calls.append(frequency)
+        self.r.start('test')
+        self.assertEqual(calls, [18000])
+        for value in (.025, .05, .075):
+            self.r.parameter('Tension', value, immediate=True)
+            self.advance(.05)
+        self.assertEqual(calls, [18000])
+        self.r.parameter('Tension', .1, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls, [18000, 18200])
+        self.r.parameter('Tension', .745, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls[-1], 19490)
+        self.r.parameter('Tension', .75, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls[-1], 19500)
+        self.r.parameter('Tension', .9, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls[-1], 19500)
+        self.r.parameter('Tension', .745, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls[-1], 19490)
+        self.r.cutoff_relative_threshold = 0.0
+        self.r.parameter('Tension', .72, immediate=True)
+        self.advance(.05)
+        self.assertEqual(calls[-1], 19440)
 
     def test_empty_bank_uses_optional_defaults(self):
         self.assertEqual(self.r.load({'schema':1, 'kind':'mia_event_bank'}), 0)

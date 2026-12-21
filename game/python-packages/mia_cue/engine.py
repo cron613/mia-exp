@@ -25,6 +25,7 @@ FIELDS = {"title", "files", "fallback", "bus", "gain", "pan", "fadein",
 
 AUDIO_WARMUP_BYTES = 8 * 1024 * 1024
 AUDIO_WARMUP_BLOCK = 64 * 1024
+LOOP_CHANNEL_POLL_SECONDS = 0.25
 
 
 def warm_audio_files(root, paths, budget=AUDIO_WARMUP_BYTES):
@@ -366,11 +367,12 @@ class CueEngine:
         if len(same) >= d["max_instances"]:
             self.stop(min(same, key=lambda a: a["began"])["handle"], fadeout=0)
         pool = self.channels[target]
-        busy = {a["channel"] for a in self.active.values()}
-        free = [ch for ch in pool if ch not in busy and ch not in self.retiring]
         is_bed = target in ("music", "ambience")
         old = [a for a in self.active.values() if a["bus"] == target]
-        if not free:
+        # Pools are disjoint: only voices on this bus can occupy its channels.
+        busy = {a["channel"] for a in old}
+        ch = next((ch for ch in pool if ch not in busy and ch not in self.retiring), None)
+        if ch is None:
             candidates = old + [a for ch, a in self.retiring.items() if ch in pool]
             eligible = [a for a in candidates if a["priority"] <= d["priority"]]
             if not eligible:
@@ -383,8 +385,6 @@ class CueEngine:
                 del self.retiring[ch]
             else:
                 self.stop(victim["handle"], fadeout=0)
-        else:
-            ch = free[0]
         if is_bed:
             duration = d["fadeout"] if crossfade is None else crossfade
             if crossfade is not None:
@@ -393,7 +393,7 @@ class CueEngine:
         handle = self._serial
         a = dict(handle=handle, id=cue_id, bus=target, channel=ch, file=path,
                  definition=d, began=self.clock() if preview else now, priority=d["priority"], seen=False,
-                 paused=target in self.paused_buses, repeat=repeat)
+                 paused=target in self.paused_buses, repeat=repeat, next_poll=0.0)
         try:
             self._effect(ch, self.buses[target]["effect"] if self.buses[target]["effect"] != "dry" else d["effect"])
             self._apply_volume(a, self._bus_gain(target) * d["gain"], 0)
@@ -495,6 +495,8 @@ class CueEngine:
         for a in list(self.active.values()) + list(self.retiring.values()):
             if a["bus"] == bus:
                 a["paused"] = value
+                if not value:
+                    a["next_poll"] = 0.0
                 self.backend.pause(a["channel"], value)
 
     def pause_all(self):
@@ -775,9 +777,16 @@ class CueEngine:
             for handle, a in list(self.active.items()):
                 if a["paused"]:
                     continue
+                # Newly started and finite voices retain per-tick checks. Once
+                # a loop is confirmed, it cannot end normally before a stop.
+                looping = a["definition"]["loop"]
+                if looping and a["seen"] and wall < a.get("next_poll", 0.0):
+                    continue
                 playing = self.backend.playing(a["channel"])
                 if playing:
                     a["seen"] = True
+                    if looping:
+                        a["next_poll"] = wall + LOOP_CHANNEL_POLL_SECONDS
                 elif a["seen"] or (wall if a["bus"] == "preview" else now) - a["began"] > 1.0:
                     del self.active[handle]
                     self.log("end", a["bus"], a["id"], handle)
