@@ -131,6 +131,7 @@ class EventRack:
         self._compile_native_controls = None
         self._native_point_budget = 0
         self._snapshot_mix_pending = False
+        self._snapshot_dirty = False
         self.cutoff_relative_threshold = 0.0
         self.serial=0;self.last_time=engine.now();self.profile=collections.deque(maxlen=1200)  # 최근 1200칸만(목록 복사 없이)
         self.global_budget=24
@@ -228,14 +229,21 @@ class EventRack:
     def snapshot(self,name,weight=1,owner='manual'):
         if name not in self.bank['snapshots']:raise CueError('없는 스냅샷')
         weight=number(weight,'weight',0,1)
-        s=self.snapshots.setdefault(name,dict(value=0.,owners={}))
+        s = self.snapshots.get(name)
+        if s is None:
+            s = dict(value=0., owners={})
+            self.snapshots[name] = s
+            self._snapshot_dirty = True
+        if s['owners'].get(owner, 0) != weight:
+            self._snapshot_dirty = True
         if weight:s['owners'][owner]=weight
         else:s['owners'].pop(owner,None)
 
     def _mix_snapshots(self,dt):
-        previous = self.engine.bus_mods.get('event_snapshots')
-        if not self.snapshots and previous is None and not self._snapshot_mix_pending:
+        if not self._snapshot_dirty and not self._snapshot_mix_pending:
             return
+        previous = self.engine.bus_mods.get('event_snapshots')
+        self._snapshot_dirty = False
         values={b:1. for b in BUS_LAYOUT}
         for name,state in list(self.snapshots.items()):
             definition=self.bank['snapshots'][name];target=max(state['owners'].values(),default=0)
@@ -245,6 +253,8 @@ class EventRack:
             if not state['owners'] and state['value']<=.00001:
                 del self.snapshots[name]
                 continue
+            if state['value'] != target:
+                self._snapshot_dirty = True
             for bus,gain in definition.get('buses',{}).items():values[bus]*=1+(gain-1)*state['value']
         if not self.snapshots:
             self.engine.bus_mods.pop('event_snapshots', None)
@@ -274,12 +284,16 @@ class EventRack:
             ins['released_handles']=[voice['handle'] for voice in ins['voices'].values()]
             for voice in ins['voices'].values():self.engine.stop(voice['handle'],fadeout=duration)
             ins['voices'].clear();ins['state']='releasing';ins['until']=now+duration
-            for s in self.snapshots.values():s['owners'].pop(key,None)
+            for s in self.snapshots.values():
+                if key in s['owners']:
+                    del s['owners'][key]
+                    self._snapshot_dirty = True
             if not duration:del self.instances[key]
             self.engine.log('event','stop '+ins['name'],handle=key)
 
     def panic(self):
         self.stop(immediate=True);self.snapshots.clear()
+        self._snapshot_dirty = False
         if self.engine.bus_mods.pop('event_snapshots',None) is not None or self._snapshot_mix_pending:
             self._snapshot_mix_pending = True
             self.engine._mix(.05)

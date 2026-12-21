@@ -1,5 +1,7 @@
 """Behavior tests with a controllable clock and observable audio backend."""
 import io
+import math
+import random
 import sys
 import tempfile
 import unittest
@@ -204,6 +206,63 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(calls, [(ch, .2, 1), (ch, .2, 0)])
         self.e.set_gain(h, .25, seconds=0)
         self.assertEqual(len(calls), 2)
+
+    def test_pan_reuses_target_and_preserves_faster_ramp(self):
+        h = self.e.play('s')
+        channel = self.e.active[h]['channel']
+        calls = []
+        self.backend.pan = lambda *args: calls.append(args)
+        self.e.set_pan(h, 0)
+        self.e.set_pan(h, .5, seconds=1)
+        self.e.set_pan(h, .5, seconds=1)
+        self.e.set_pan(h, .5, seconds=0)
+        self.e.set_pan(h, .5, seconds=0)
+        self.assertEqual(calls, [(channel, .5, 1), (channel, .5, 0)])
+        self.e.stop(h, 0)
+        self.e.play('s')
+        self.assertEqual(calls[-1], (channel, 0, 0))
+
+    def test_duck_replacement_only_updates_old_and_new_buses(self):
+        music = self.e.play('a')
+        effect = self.e.play('s')
+        self.e.register('room', files=['s.ogg'], bus='ambience', loop=True)
+        room = self.e.play('room')
+        self.e.set_gain(effect, .25, seconds=3)
+        calls = []
+        self.backend.volume = lambda *args: calls.append(args)
+        self.e.duck('test', buses=('music',), amount=.5, seconds=.1)
+        self.assertEqual([call[0] for call in calls], [self.e.active[music]['channel']])
+        calls.clear()
+        self.e.duck('test', buses=('ambience',), amount=.5, seconds=.1)
+        self.assertEqual({call[0] for call in calls},
+                         {self.e.active[music]['channel'], self.e.active[room]['channel']})
+        calls.clear()
+        self.e.unduck('test', seconds=.1)
+        self.e.unduck('not-present', seconds=0)
+        self.assertEqual([call[0] for call in calls], [self.e.active[room]['channel']])
+        self.assertAlmostEqual(self.e.active[effect]['mix_until'], self.clock() + 3)
+
+    def test_bus_gain_matches_original_float_calculation(self):
+        rng = random.Random(10)
+        engine = self.e
+        for _ in range(100):
+            engine.master = rng.random()
+            engine.ducks = {i: dict(buses=tuple(bus for bus in engine.buses if rng.random() < .5),
+                                   amount=rng.random(), until=None)
+                            for i in range(rng.randrange(5))}
+            engine.bus_mods = {i: {bus: rng.random() for bus in engine.buses if rng.random() < .5}
+                               for i in range(rng.randrange(5))}
+            for values in engine.buses.values():
+                values.update(gain=rng.random(), mute=rng.random() < .2, solo=rng.random() < .15)
+            solos = any(v['solo'] for bus, v in engine.buses.items() if bus != 'preview')
+            for bus, values in engine.buses.items():
+                if values['mute'] or (bus != 'preview' and solos and not values['solo']):
+                    expected = 0.0
+                else:
+                    ducks = [duck['amount'] for duck in engine.ducks.values() if bus in duck['buses']]
+                    mod = math.prod(v.get(bus, 1.0) for v in engine.bus_mods.values())
+                    expected = engine.master * values['gain'] * min(ducks or [1.0]) * mod
+                self.assertEqual(engine._bus_gain(bus), expected)
 
     def test_crossfade_uses_different_channel_and_keeps_tail(self):
         h = self.e.play('a'); old = self.e.active[h]['channel']

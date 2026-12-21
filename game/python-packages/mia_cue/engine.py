@@ -286,14 +286,23 @@ class CueEngine:
         choices = [p for p in files if p != self._last_file.get(cue_id)] or files
         return self.rng.choice(choices)
 
-    def _bus_gain(self, bus):
+    def _bus_gain(self, bus, solos=None):
         b = self.buses[bus]
-        solos = any(v["solo"] for k, v in self.buses.items() if k != "preview")
-        if b["mute"] or (bus != "preview" and solos and not b["solo"]):
+        if b["mute"]:
             return 0.0
-        ducks = [x["amount"] for x in self.ducks.values() if bus in x["buses"]]
-        mod = math.prod(v.get(bus, 1.0) for v in self.bus_mods.values())
-        return self.master * b["gain"] * min(ducks or [1.0]) * mod
+        if bus != "preview" and not b["solo"]:
+            if solos is None:
+                solos = any(v["solo"] for k, v in self.buses.items() if k != "preview")
+            if solos:
+                return 0.0
+        duck_gain = 1.0
+        for duck in self.ducks.values():
+            if bus in duck["buses"]:
+                duck_gain = min(duck_gain, duck["amount"])
+        mod = 1.0
+        for values in self.bus_mods.values():
+            mod *= values.get(bus, 1.0)
+        return self.master * b["gain"] * duck_gain * mod
 
     def _apply_volume(self, a, gain, delay):
         deadline = self.clock() + delay
@@ -305,15 +314,26 @@ class CueEngine:
         a["mixed_gain"] = gain
         a["mix_until"] = deadline
 
+    def _apply_pan(self, a, pan, delay):
+        deadline = self.clock() + delay
+        if a.get("mixed_pan") == pan and a["pan_until"] <= deadline:
+            return
+        self.backend.pan(a["channel"], pan, delay)
+        a["mixed_pan"] = pan
+        a["pan_until"] = deadline
+
     def _mix(self, delay=0.0, buses=None):
         # O(channels), at most 25 pooled channels; calculate each bus once.
         gains = {}
+        solos = None
         for a in list(self.active.values()) + list(self.retiring.values()):
             bus = a["bus"]
             if buses is not None and bus not in buses:
                 continue
             if bus not in gains:
-                gains[bus] = self._bus_gain(bus)
+                if solos is None:
+                    solos = any(v["solo"] for k, v in self.buses.items() if k != "preview")
+                gains[bus] = self._bus_gain(bus, solos)
             self._apply_volume(a, gains[bus] * a["definition"]["gain"], delay)
 
     def _effect(self, channel, effect):
@@ -397,7 +417,7 @@ class CueEngine:
         try:
             self._effect(ch, self.buses[target]["effect"] if self.buses[target]["effect"] != "dry" else d["effect"])
             self._apply_volume(a, self._bus_gain(target) * d["gain"], 0)
-            self.backend.pan(ch, d["pan"], 0)
+            self._apply_pan(a, d["pan"], 0)
             self.backend.play(ch, [audio_spec(path, d)] * repeat, loop=d["loop"],
                               fadein=d["fadein"], gain=1.0, sync=sync)
             if a["paused"]:
@@ -554,9 +574,19 @@ class CueEngine:
     def set_gain(self, target, gain, seconds=0.1):
         gain = number(gain, "gain", 0, 1)
         seconds = number(seconds, "seconds")
-        for a in self._matches(target):
+        matches = self._matches(target)
+        if len(matches) == 1:
+            a = matches[0]
             a["definition"]["gain"] = gain
             self._apply_volume(a, self._bus_gain(a["bus"]) * gain, seconds)
+            return
+        gains = {}
+        for a in matches:
+            a["definition"]["gain"] = gain
+            bus = a["bus"]
+            if bus not in gains:
+                gains[bus] = self._bus_gain(bus) * gain
+            self._apply_volume(a, gains[bus], seconds)
 
     def set_lowpass(self, target, frequency):
         frequency = number(frequency, "frequency", 80, 20000)
@@ -566,21 +596,35 @@ class CueEngine:
 
     def set_pan(self, target, pan, seconds=0.1):
         pan = number(pan, "pan", -1, 1)
-        for a in self._matches(target):
+        matches = self._matches(target)
+        if not matches:
+            return
+        seconds = number(seconds, "seconds")
+        for a in matches:
             a["definition"]["pan"] = pan
-            self.backend.pan(a["channel"], pan, number(seconds, "seconds"))
+            self._apply_pan(a, pan, seconds)
 
     def duck(self, token, buses=("music", "ambience", "foley"), amount=0.35, seconds=0.15, duration=None):
+        buses = tuple(buses)
         if any(b not in self.buses for b in buses):
             raise CueError("알 수 없는 duck 버스")
         until = None if duration is None else self.now() + number(duration, "duration")
-        self.ducks[token] = dict(buses=tuple(buses), amount=number(amount, "amount", 0, 1), until=until)
-        self._mix(number(seconds, "seconds"))
+        amount = number(amount, "amount", 0, 1)
+        delay = number(seconds, "seconds")
+        previous = self.ducks.get(token)
+        self.ducks[token] = dict(buses=buses, amount=amount, until=until)
+        affected = set(buses)
+        if previous is not None:
+            affected.update(previous["buses"])
+        if affected:
+            self._mix(delay, buses=affected)
         return token
 
     def unduck(self, token, seconds=0.3):
-        self.ducks.pop(token, None)
-        self._mix(number(seconds, "seconds"))
+        delay = number(seconds, "seconds")
+        previous = self.ducks.pop(token, None)
+        if previous is not None and previous["buses"]:
+            self._mix(delay, buses=previous["buses"])
 
     def _refresh_voice_duck(self):
         speaking = (any(a["bus"] == "voice" for a in self.active.values()) or

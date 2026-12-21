@@ -96,6 +96,24 @@ class EventTests(unittest.TestCase):
         self.r.panic()
         self.assertTrue(calls)
 
+    def test_settled_snapshot_reuses_mixer_values_until_owner_changes(self):
+        self.r.snapshot('focus', .5, owner='one')
+        self.advance(.3)
+        previous = self.e.bus_mods['event_snapshots']
+        self.r.snapshot('focus', .5, owner='one')
+        for _ in range(5):
+            self.advance(.05)
+        self.assertIs(self.e.bus_mods['event_snapshots'], previous)
+        self.r.snapshot('focus', 1, owner='two')
+        self.advance(.3)
+        self.assertAlmostEqual(self.e.bus_mods['event_snapshots']['music'], .2)
+        self.r.snapshot('focus', 0, owner='two')
+        self.advance(.5)
+        self.assertAlmostEqual(self.e.bus_mods['event_snapshots']['music'], .6)
+        self.r.snapshot('focus', 0, owner='one')
+        self.advance(.5)
+        self.assertNotIn('event_snapshots', self.e.bus_mods)
+
     def test_snapshot_only_updates_affected_bus(self):
         self.e.register('bed', files=['a.ogg'], bus='music', loop=True)
         bed = self.e.play('bed'); self.e.play('a')
