@@ -65,7 +65,7 @@ init 91 python:
         what = _last_say_what or ""
         need = float(config.afm_bonus + len(what) + len(mia_carry)) / config.afm_characters * preferences.afm_time
         return time.time() - _mia_flow_shown >= need
-    config.afm_callback = mia_flow_ready
+    config.afm_callback = lambda: mia_flow_ready()      # 퓨즈(mia_guard.rpy)로 감싼 것을 부른다
 
 default _mia_flow_shown = 0.0
 

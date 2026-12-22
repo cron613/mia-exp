@@ -51,7 +51,7 @@ init 999 python:
     ## 감쌀 것 — (이름, 대체값). 대체값이 함수면 같은 인자로 불러 그 값을 쓴다.
     ## 대본이 직접 부르는 연출 함수: 실패하면 그 연출만 빠진다.
     _MIA_GUARD_STORY = [
-        ("bell", None), ("sfx", None), ("mia_clash", None), ("mia_tint", None), ("mia_ringback", None),
+        ("bell", None), ("sfx", None), ("mia_clash", None), ("mia_tint", None), ("mia_place", None), ("mia_ringback", None),
         ("mia_whisper_show", None), ("mia_logo", None), ("mia_shake", None), ("mia_set_window_title", None),
         ("choice_start", None), ("choice_end", None), ("mia_choice_done", None),
         ("mia_jolt_fire", None), ("mia_jolt_hush", 0.8), ("mia_jolt_wait", 1.0),
@@ -70,6 +70,8 @@ init 999 python:
         ("mia_check", None), ("mia_front_tick", None), ("mia_sound_preview_tick", None),
         ## 시간 제한 선택지의 시계가 고장 나면 → 시간 제한 없는 선택지가 된다(멈추지는 않는다)
         ("mia_director_choice_timeout", None),
+        ## 자동 진행: 붙은 지문의 시간을 못 재면 예전처럼 바로 넘어간다
+        ("mia_flow_ready", True),
     ]
     _MIA_GUARD_CALLBACK_LISTS = ["periodic_callbacks", "interact_callbacks", "start_interact_callbacks",
                                  "all_character_callbacks", "after_load_callbacks"]
