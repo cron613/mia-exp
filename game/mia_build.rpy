@@ -4,8 +4,6 @@ init python:
     build.classify("game/audio/hrir/**", None)
     build.classify("game/audio/cue_test/**", None)
     build.classify("game/**/__pycache__/**", None)
-    build.classify("game/python-packages/mia_cue/native/mia_controls_win_amd64.dll", "windows")
-    build.classify("game/python-packages/mia_cue/native/mia_controls_linux_x86_64.so", "linux")
     build.classify("game/python-packages/mia_native/mia_crypto_win_amd64.dll", "windows")
 
     ## 라이선스 문서는 반드시 함께 배포
