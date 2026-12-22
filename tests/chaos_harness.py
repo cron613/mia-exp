@@ -24,7 +24,7 @@ if str(PKG) not in sys.path:
 from mia_guard import ErrorBudget  # noqa: E402
 
 LOAD_FILES = ['mia_fallback.rpy', 'mia_font.rpy', 'mia_story.rpy', 'mia_guard.rpy', 'mia_log.rpy', 'mia_cue.rpy', 'mia_events.rpy', 'mia_settings.rpy',
-              'mia_system.rpy', 'mia_screen_director.rpy', 'mia_screen_ai.rpy', 'mia_story_fx.rpy', 'mia_jolt.rpy',
+              'mia_system.rpy', 'mia_screen_director.rpy', 'mia_screen_ai.rpy', 'mia_story_fx.rpy', 'mia_jolt.rpy', 'mia_place.rpy', 'mia_flow.rpy',
               'mia_meta.rpy', 'mia_closing.rpy', 'mia_bap.rpy', 'mia_repair.rpy', 'mia_integrity.rpy', 'mia_memo.rpy',
               'mia_title.rpy', 'mia_deps.rpy', 'mia_zz_install.rpy']
 STORY_FILES = ['mia_story.rpy', 'mia_bap.rpy', 'mia_closing.rpy']
@@ -192,7 +192,7 @@ class Hang(Exception):
 
 
 class Config(types.SimpleNamespace):
-    LISTS = ('callbacks', 'screens', 'functions', '_list', 'layers', 'transitions')
+    LISTS = ('callbacks', 'screens', 'functions', '_list', 'layers', 'transitions', 'filters')
 
     def __getattr__(self, k):
         if k.startswith('__'):

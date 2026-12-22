@@ -87,7 +87,7 @@ def parse():
             if not m or m.group(2) in NOT_SPEAKERS or m.group(2) not in names:
                 continue
             who, text = m.group(2), m.group(3).replace('\\"', '"')
-            kind = "narr" if who == "d" else ("sys" if who == "sy" else "say")
+            kind = "narr" if who in ("d", "dn") else ("sys" if who == "sy" else "say")
             items.append((fname, no, kind, mong, names.get(who, who), text))
     return items
 
