@@ -12,4 +12,4 @@ label start:
     jump mia_story
 
 screen mia_start_warning():
-    text "이 작품에는 공포·상실·강박 등 트라우마를 자극할 수 있는 장면이 있습니다." font "mia" size 22 color "#c9c4bb" xalign 0.5 yalign 0.5
+    text "이 작품에는 공포·상실·강박, 학대와 신체 훼손 묘사 등 트라우마를 자극할 수 있는 장면이 있습니다." font "mia" size 22 color "#c9c4bb" xalign 0.5 yalign 0.5
