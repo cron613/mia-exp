@@ -202,6 +202,7 @@ screen mia_pref_general():
                     use mui_opts("화면 모드", [("창 화면", Preference("display", "window")), ("전체 화면", Preference("display", "fullscreen"))])
                 use mui_opts("화면 번쩍임", [("켜기", SetField(persistent, "mia_no_flash", False)), ("끄기", SetField(persistent, "mia_no_flash", True))])
                 use mui_opts("화면 흔들림", [("켜기", SetField(persistent, "mia_no_shake", False)), ("끄기", SetField(persistent, "mia_no_shake", True))])
+                use mui_opts("배경 그림", [("켜기", SetField(persistent, "mia_no_place", False)), ("끄기", SetField(persistent, "mia_no_place", True))])
                 use mui_opts("시계 표시", [("켜기", SetField(persistent, "mia_hide_clock", False)), ("끄기", SetField(persistent, "mia_hide_clock", True))])
                 use mui_opts("성능", [("보통", [SelectedIf(not persistent.mia_lite), SetField(persistent, "mia_lite", False), Function(mia_apply_lite)]), ("가볍게", [SelectedIf(persistent.mia_lite), SetField(persistent, "mia_lite", True), Function(mia_apply_lite)])])
                 if persistent.mia_lite:
@@ -221,6 +222,8 @@ screen mia_pref_general():
                 use mui_bar("자동 진행", Preference("auto-forward time"))
                 use mui_opts("글자 크기", [("보통", SetField(persistent, "mia_text_scale", 1.0)), ("크게", SetField(persistent, "mia_text_scale", 1.15)), ("아주 크게", SetField(persistent, "mia_text_scale", 1.3))])
                 use mui_opts("대사창", [("기본", SetField(persistent, "mia_box_dark", False)), ("진하게", SetField(persistent, "mia_box_dark", True))])
+                use mui_opts("짧은 지문", [("이어 보기", SetField(persistent, "mia_flow_off", False)), ("한 줄씩", SetField(persistent, "mia_flow_off", True))])
+                use mui_opts("앞 대사", [("지우기", SetField(persistent, "mia_keep_line", False)), ("남기기", SetField(persistent, "mia_keep_line", True))])
 
             use mui_card("넘 기 기"):
                 use mui_opts("읽지 않은 대사", [("멈춤", Preference("skip", "seen")), ("넘김", Preference("skip", "all"))])

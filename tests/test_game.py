@@ -231,6 +231,19 @@ class DialogueTests(unittest.TestCase):
                     problems.append('%s:%d %r' % (name, no, items))
         self.assertEqual(problems, [], '선택지가 비었거나 같은 말이 겹친다')
 
+    def test_joined_narration_is_followed_by_a_line_that_shows_it(self):
+        """dn 지문은 기다리지 않으므로, 바로 다음 줄이 지문을 함께 띄우는 사람의 대사여야 한다."""
+        shows = {'mia', 'unk', 'stu', 'haruka', 'admin', 'meea', 'meea_v', 'prof', 'eve'}
+        lines = list(code_lines(GAME / 'mia_story.rpy'))
+        joined = [i for i, (_, line) in enumerate(lines) if re.match(r'\s+dn "', line)]
+        self.assertTrue(joined)
+        lost = []
+        for i in joined:
+            m = SAY.match(lines[i + 1][1])
+            if not m or m.group(2) not in shows:
+                lost.append('mia_story.rpy:%d' % lines[i][0])
+        self.assertEqual(lost, [], '붙을 대사가 없는 dn 지문')
+
     def test_dialogue_check_is_clean(self):
         spec = importlib.util.spec_from_file_location('mia_dialogue', ROOT / 'tools' / 'mia_dialogue.py')
         tool = importlib.util.module_from_spec(spec)

@@ -181,6 +181,7 @@ screen mia_director_say(who, what):
         ypos int(s["dialogue_y"] * config.screen_height)
         xysize (int(s["dialogue_w"] * config.screen_width), int(s["dialogue_h"] * config.screen_height))
         add Solid(s["box_color"]) alpha (max(s["box_opacity"], 0.9) if persistent.mia_box_dark else s["box_opacity"])
+        use mia_flow_line(s)
         if who is not None and s["show_name"]:
             text who id "who" font "mia" size s["name_size"] color s["name_color"] xpos s["padding"] ypos 8
         text what id "what" font "mia" size int(s["text_size"] * (persistent.mia_text_scale or 1.0)) color s["text_color"] xpos s["padding"] ypos (s["name_size"] + 19 if who is not None and s["show_name"] else 16) xsize max(80, int(s["dialogue_w"] * config.screen_width) - 2*s["padding"]) line_spacing s["line_spacing"]

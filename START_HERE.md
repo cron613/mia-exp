@@ -9,6 +9,8 @@
 | 본편 대본 13몽 | `game/mia_story.rpy` |
 | 폐막 · 둘만 아는 말 · 마지막 목소리 | `game/mia_closing.rpy` |
 | 쿠키 이야기 제???몽 | `game/mia_bap.rpy` |
+| 읽기 흐름(붙는 지문 `dn` · 저절로 이어지는 짧은 대답) | `game/mia_flow.rpy` |
+| 배경 그림(장소) | `game/mia_place.rpy`, 그리는 코드 `tools/art/make_scenes.py` |
 | 편지 · 종료 거부 · 창 제목 · 오류 연출 | `game/mia_meta.rpy` |
 | 편지 형식(잠금·인장) — **기준** | `game/python-packages/mia_letter.py` |
 | 게임 자체 메모장 · 메모장 띄우기 | `game/mia_memo.rpy` |
