@@ -71,7 +71,7 @@ init 999 python:
         ## 시간 제한 선택지의 시계가 고장 나면 → 시간 제한 없는 선택지가 된다(멈추지는 않는다)
         ("mia_director_choice_timeout", None),
         ## 자동 진행: 붙은 지문의 시간을 못 재면 예전처럼 바로 넘어간다
-        ("mia_flow_ready", True),
+        ("mia_flow_ready", True), ("mia_door_y", 0), ("mia_place_has", False),
     ]
     _MIA_GUARD_CALLBACK_LISTS = ["periodic_callbacks", "interact_callbacks", "start_interact_callbacks",
                                  "all_character_callbacks", "after_load_callbacks"]

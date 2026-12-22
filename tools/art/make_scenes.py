@@ -254,7 +254,7 @@ def school_corridor():
 
 
 def eden(shutter=False):
-    """하얀 복도. 긁힌 선과 17, H-01 대기실. shutter: 돌아본 쪽에서 내려오는 방화문."""
+    """하얀 복도. 긁힌 선과 17, H-01 대기실. shutter: 돌아본 쪽의 문틀(문은 door() 가 따로)."""
     img, d = shell(dict(ceil=(150, 160, 170), floor=(128, 138, 150), left=(178, 188, 196), right=(188, 196, 202), end=(120, 130, 142), line=(142, 152, 164)))
     rng = np.random.default_rng(1717)
     # 벽을 따라 끝까지 이어지는 얕은 긁힌 선
@@ -283,19 +283,44 @@ def eden(shutter=False):
         return grade(img, (0.62, 0.68, 0.74))
     img = lamps(img, (250, 253, 255), (90, 96, 108), (1, 2, 3, 5), 0.06)
     d = ImageDraw.Draw(img)
-    d.rectangle([44, 0, 276, 108], fill=(96, 102, 118))                            # 방화문
-    for y in range(3, 106, 7):
-        d.line([(44, y), (276, y)], fill=(70, 74, 92))
-        d.line([(44, y + 1), (276, y + 1)], fill=(122, 128, 144))
-    d.rectangle([44, 104, 276, 109], fill=(200, 170, 60))
-    for x in range(44, 276, 14):
-        d.polygon([(x, 109), (x + 7, 109), (x + 12, 104), (x + 5, 104)], fill=(36, 34, 40))
-    d.rectangle([36, 0, 44, 140], fill=(60, 64, 80))
-    d.rectangle([276, 0, 284, 140], fill=(60, 64, 80))
-    img = grade(img, (0.50, 0.46, 0.54))
-    img = glow(img, lambda g: g.ellipse([140, -14, 180, 22], fill=(255, 40, 50)), 12, 0.9)
-    ImageDraw.Draw(img).rectangle([155, 3, 165, 8], fill=(255, 90, 90))
-    return glow(img, lambda g: g.rectangle([48, 111, 272, 122], fill=(190, 215, 235)), 3, 0.35)      # 문 아래 남은 틈
+    d.rectangle([0, DOOR_FLOOR, W, H], fill=(112, 120, 134))                         # 문 이쪽 바닥
+    for x in range(-60, W + 60, 34):
+        d.line([(x, H), (160 + (x - 160) * 0.62, DOOR_FLOOR)], fill=(126, 134, 148))
+    d.rectangle([36, 0, 44, DOOR_FLOOR + 3], fill=(60, 64, 80))
+    d.rectangle([276, 0, 284, DOOR_FLOOR + 3], fill=(60, 64, 80))
+    return glow(grade(img, (0.50, 0.46, 0.54)), lambda g: g.rectangle([44, 0, 276, 30], fill=(255, 40, 50)), 16, 0.12)
+
+
+DOOR_FLOOR = 124        # 문이 닿을 바닥(그림 좌표). game/mia_place.rpy 의 MIA_DOOR_OPEN 과 함께 쓴다
+
+
+def door():
+    """내려오는 문만. 맨 아래가 바닥에 닿은 자리로 그리고, 게임이 위로 올려 놓고 시작한다."""
+    img = Image.new("RGBA", (W, H))
+    d = ImageDraw.Draw(img)
+    b = DOOR_FLOOR
+    d.rectangle([45, 0, 275, b], fill=(48, 47, 64, 255))
+    for y in range(b - 9, 0, -7):
+        d.line([(45, y), (275, y)], fill=(35, 34, 50, 255))
+        d.line([(45, y + 1), (275, y + 1)], fill=(61, 59, 78, 255))
+    d.rectangle([45, b - 5, 275, b], fill=(116, 92, 34, 255))
+    for x in range(45, 270, 14):
+        d.polygon([(x, b), (x + 7, b), (x + 12, b - 5), (x + 5, b - 5)], fill=(20, 18, 24, 255))
+    return img
+
+
+def door_lamp():
+    g = Image.new("L", (W, H))
+    ImageDraw.Draw(g).ellipse([140, -14, 180, 22], fill=230)
+    img = Image.new("RGBA", (W, H), (255, 40, 50, 0))
+    img.putalpha(g.filter(ImageFilter.GaussianBlur(12)))
+    ImageDraw.Draw(img).rectangle([155, 3, 165, 8], fill=(255, 96, 90, 255))
+    return img
+
+
+def save_layer(img, name):
+    """다른 그림 위에 겹칠 투명한 그림."""
+    img.resize((W * 4, H * 4), Image.NEAREST).save(os.path.join(OUT, name + ".webp"), quality=90, method=6)
 
 
 # ---------- 연구실 ----------
@@ -343,8 +368,9 @@ def lab():
 
 
 # ---------- 코어 ----------
-def core(state):
-    """state: s07(형상이 있다) / empty(비었다, 아직 켜져 있다) / off(꺼지고 비상등만)"""
+def core(state, beat=1.0):
+    """state: s07(열두 가닥이 이어져 있다) / empty(가닥이 없다, 아직 켜져 있다) / off(꺼지고 비상등만)
+    미아의 형상은 그리지 않는다: 가닥이 모이는 자리만 비어 있다. beat: 빛의 세기(맥박)."""
     on = state != "off"
     img = Image.new("RGB", (W, H), (8, 10, 24))
     d = ImageDraw.Draw(img)
@@ -371,27 +397,16 @@ def core(state):
     d.ellipse([112, 112, 208, 130], fill=(26, 32, 58), outline=(56, 66, 106))
     d.rectangle([122, 4, 198, 12], fill=(30, 36, 62), outline=(56, 66, 106))
     if on:
-        img = glow(img, lambda g: g.rectangle([124, 12, 196, 120], fill=(40, 130, 230)), 20, 0.75)
+        img = glow(img, lambda g: g.rectangle([124, 12, 196, 120], fill=(40, 130, 230)), 20, 0.75 * beat)
         d = ImageDraw.Draw(img)
     d.rectangle([126, 12, 194, 118], fill=(16, 52, 104) if on else (14, 18, 32), outline=(110, 200, 255) if on else (52, 60, 88))
     d.line([(132, 14), (132, 116)], fill=(60, 130, 200) if on else (30, 36, 56))
     if state == "s07":
-        fig = Image.new("L", (W, H))
-        f = ImageDraw.Draw(fig)
-        f.ellipse([153, 42, 167, 58], fill=190)                                                    # 머리
-        f.polygon([(152, 48), (168, 48), (170, 66), (150, 66)], fill=120)                           # 머리카락
-        f.rectangle([157, 56, 163, 63], fill=170)
-        f.polygon([(148, 63), (172, 63), (169, 92), (171, 112), (149, 112), (151, 92)], fill=170)     # 몸
-        f.polygon([(170, 64), (175, 66), (177, 100), (173, 100)], fill=150)                          # 왼팔
-        f.polygon([(150, 64), (145, 66), (143, 82), (147, 83)], fill=150)                            # 오른팔은 팔꿈치까지만
-        for y in range(84, 100, 3):
-            f.point([(143, y), (145, y + 1)], fill=70)                                              # 빛의 잔상
-        fig = fig.filter(ImageFilter.GaussianBlur(0.9))
-        m = np.array(fig, np.float32)[..., None] / 255 * 0.72
-        img = Image.fromarray((np.array(img, np.float32) * (1 - m) + np.array((170, 228, 255), np.float32) * m).astype(np.uint8))
-        d = ImageDraw.Draw(img)
         for k in range(12):                                                                      # 머리에 꽂힌 열두 가닥
             d.line([(131 + k * 5.2, 13), (131 + k * 5.2 + (k - 5.5) * -0.6, 26), (154 + k * 1.1, 44)], fill=(120, 170, 214))
+        img = glow(img, lambda g: g.ellipse([146, 34, 174, 62], fill=(120, 200, 255)), 9, 0.55 * beat)      # 가닥이 모이는 빈 자리
+        if beat > 1:                                                                            # 케이블을 타고 번지는 빛
+            img = glow(img, lambda g: g.polygon([(118, 122), (202, 122), (280, 176), (40, 176)], fill=(30, 90, 190)), 10, 0.40)
     if on:                                                                                      # 열세 번째 단자
         img = glow(img, lambda g: g.ellipse([172, 38, 184, 50], fill=(255, 255, 255)), 3, 0.9)
         ImageDraw.Draw(img).rectangle([176, 42, 180, 46], fill=(255, 255, 255))
@@ -460,7 +475,10 @@ save(kitchen("lunchbox", past=True, hands=HANDS_MORNING), "kitchen_past", 0.45)
 save(school_corridor(), "corridor", 0.5)
 save(eden(), "eden", 0.5)
 save(eden(shutter=True), "firedoor", 0.55)
-save(core("s07"), "core", 0.45)
+save_layer(door(), "firedoor_door")
+save_layer(door_lamp(), "firedoor_lamp")
+save(core("s07", 0.7), "core", 0.45)
+save(core("s07", 1.35), "core_beat", 0.45)
 save(core("empty"), "core_empty", 0.5)
 save(core("off"), "core_off", 0.4)
 COLD = dict(past=True, sun=0, sky=((60, 100, 150), (40, 70, 120)), hands=HANDS_MORNING)
