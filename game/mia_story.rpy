@@ -912,7 +912,7 @@ label mia_story:
     $ cue.scene("tail", seconds=0.8)
     $ screen_director.scene("tail")
     $ mia_place(None)
-    d "조명이 꺼진다. 화면이 미아의 시점으로 바뀐다. 팔꿈치 아래가 사라진 오른팔이 화면 아래쪽에 보인다. 플레이어의 시점이다. 하루카가 앞에 서 있다. 하루카의 얼굴이 이쪽을 향한다."
+    d "조명이 꺼진다. 화면이 미아의 시점으로 바뀐다. 팔꿈치와 손목 사이가 텅 빈 오른팔이 화면 아래쪽에 보인다. 플레이어의 시점이다. 하루카가 앞에 서 있다. 하루카의 얼굴이 이쪽을 향한다."
     $ choice_start()
     call screen mia_choice(["언니를 용서한다", "언니를 용서하지 않는다"])
     $ choice_end()
