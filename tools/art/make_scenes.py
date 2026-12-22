@@ -323,6 +323,57 @@ def save_layer(img, name):
     img.resize((W * 4, H * 4), Image.NEAREST).save(os.path.join(OUT, name + ".webp"), quality=90, method=6)
 
 
+def gate():
+    """복도 끝의 거대한 문. 위의 홈 열세 개 중 열둘에는 날짜가 새겨져 있고 마지막은 비어 있다.
+    날짜는 읽히지 않게 긁힌 자국으로만. 문지기는 그리지 않는다."""
+    img = Image.new("RGB", (W, H), (96, 106, 118))
+    d = ImageDraw.Draw(img)
+    fl, fr, ft, fb = 62, 258, -4, 126
+    d.polygon([(0, 0), (W, 0), (fr, ft), (fl, ft)], fill=(84, 92, 104))
+    d.polygon([(0, H), (W, H), (fr, fb), (fl, fb)], fill=(72, 80, 92))
+    d.polygon([(0, 0), (fl, ft), (fl, fb), (0, H)], fill=(104, 114, 126))
+    d.polygon([(W, 0), (fr, ft), (fr, fb), (W, H)], fill=(108, 118, 130))
+    for k in range(-7, 8):
+        d.line([(160 + k * 21, H), (160 + k * 13, fb)], fill=(82, 90, 102))
+    for y in (132, 141, 154, 172):
+        k = (y - fb) / (H - fb)
+        d.line([(lerp(fl, 0, k), y), (lerp(fr, W, k), y)], fill=(82, 90, 102))
+    for f in (0.62, 0.64, 0.67):                                     # 복도를 따라온 긁힌 선이 여기서 끊긴다
+        d.line([(0, H * f), (fl - 6, lerp(ft, fb, f))], fill=(70, 62, 72))
+    d.rectangle([fl, 0, fr, fb], fill=(40, 46, 60))                    # 문틀
+    d.rectangle([fl, 0, fl + 3, fb], fill=(58, 66, 84))
+    d.rectangle([fr - 3, 0, fr, fb], fill=(28, 32, 44))
+    x0, x1, y0 = 78, 242, 34
+    d.rectangle([x0, y0, x1, fb], fill=(66, 74, 92))
+    for a, b in ((x0, 159), (161, x1)):                               # 두 짝의 강철 문
+        d.rectangle([a, y0, b, fb], fill=(68, 76, 94), outline=(94, 104, 126))
+        for y in (y0 + 8, y0 + 36, y0 + 64):
+            d.rectangle([a + 7, y, b - 7, y + 22], fill=(58, 65, 82), outline=(48, 54, 70))
+            d.line([(a + 8, y + 22), (b - 7, y + 22)], fill=(92, 102, 124))
+        for y in range(y0 + 4, fb, 14):
+            for x in (a + 3, b - 3):
+                d.point((x, y), fill=(130, 140, 160))
+    d.rectangle([159, y0, 161, fb], fill=(12, 14, 22))
+    d.rectangle([150, 74, 170, 90], fill=(34, 38, 52), outline=(104, 114, 136))
+    d.rectangle([157, 80, 163, 83], fill=(150, 40, 46))                 # 잠겨 있다
+    d.rectangle([70, 10, 250, 28], fill=(52, 58, 74), outline=(86, 96, 116))      # 홈 열세 개
+    rng = np.random.default_rng(13)
+    for k in range(13):
+        x = 74 + k * 13.4
+        last = k == 12
+        d.rectangle([x, 13, x + 10, 25], fill=(20, 23, 34), outline=(34, 38, 52))
+        if not last:
+            for row in (16, 19, 22):
+                n = x + 2
+                while n < x + 9:
+                    w = int(rng.integers(1, 3))
+                    d.line([(n, row), (min(n + w, x + 8), row)], fill=(168, 176, 190))
+                    n += w + 2
+    img = glow(img, lambda g: g.ellipse([224, 6, 256, 32], fill=(210, 230, 255)), 7, 0.55)      # 비어 있는 마지막 자리
+    img = glow(img, lambda g: g.ellipse([146, 72, 174, 92], fill=(255, 40, 46)), 8, 0.30)
+    return grade(img, (0.80, 0.84, 0.92))
+
+
 # ---------- 연구실 ----------
 def lab():
     img = Image.new("RGB", (W, H), (14, 18, 36))
@@ -476,6 +527,7 @@ save(school_corridor(), "corridor", 0.5)
 save(eden(), "eden", 0.5)
 save(eden(shutter=True), "firedoor", 0.55)
 save_layer(door(), "firedoor_door")
+save(gate(), "gate", 0.5)
 save_layer(door_lamp(), "firedoor_lamp")
 save(core("s07", 0.7), "core", 0.45)
 save(core("s07", 1.35), "core_beat", 0.45)
