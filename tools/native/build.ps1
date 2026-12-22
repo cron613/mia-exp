@@ -1,4 +1,6 @@
-param([string]$Zig = 'zig')
+# Audio controls are not shipped: the short curves made C slower than Python.
+# Pass -Controls to build them again for experiments.
+param([string]$Zig = 'zig', [switch]$Controls)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -10,6 +12,7 @@ $targets = @(
     @('x86_64-windows-gnu', 'mia_controls_win_amd64.dll'),
     @('x86_64-linux-gnu.2.17', 'mia_controls_linux_x86_64.so')
 )
+if (-not $Controls) { $targets = @() }
 foreach ($target in $targets) {
     $output = Join-Path $outputDir $target[1]
     & $Zig cc -target $target[0] -std=c11 -O3 -ffp-contract=off -fvisibility=hidden -shared -s $source -o $output

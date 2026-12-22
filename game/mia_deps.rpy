@@ -18,6 +18,7 @@ init -990 python:
         dict(name="mia_guard", kind="모듈", target="mia_guard", feature="퓨즈", without="아주 작은 대체 퓨즈로(끊기·다시 시도 없이 실패만 삼킴)"),
         dict(name="mia_cue", kind="모듈", target="mia_cue", feature="소리", without="소리 없이 진행"),
         dict(name="mia_cue.spaces", kind="모듈", target="mia_cue.spaces", feature="소리", without="소리 없이 진행"),
+        dict(name="mia_cue.audio_pcm", kind="모듈", target="mia_cue.audio_pcm", feature="소리", without="미리 푼 소리 대신 원래 Ogg로 재생"),
         dict(name="mia_cue.events", kind="모듈", target="mia_cue.events", feature="사건 소리", without="사건 소리(추적·접근) 없이 진행"),
         dict(name="mia_cue.director", kind="모듈", target="mia_cue.director", feature="화면 감독", without="모든 장면을 기본 화면으로"),
         dict(name="mia_cue.director_ai", kind="모듈", target="mia_cue.director_ai", feature="화면 감독 AI 조작", without="외부 AI 조작만 빠짐(개발용)"),
