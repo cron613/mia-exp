@@ -1,0 +1,119 @@
+//go:build mia_school
+
+package main
+
+// 학교 배포판 전용 — Zig 로 만든 독립 검증 도구(mia_verify) 를 불러 배포 무결성과
+// 편지 형식을 확인한다. 이 파일은 "허용된 것만 지나가게" 막는 문지기일 뿐이고,
+// 실제 암호화·복호화는 여전히 locked.go/sealed.go 가 한다 — 여기선 그 앞단에서만
+// 검사하고, 통과 못하면 그 함수들을 아예 부르지 않는다.
+//
+// Go <-> Zig 통신(프로세스 로컬, 네트워크 없음):
+//
+//	Go  -> Zig : 인자로 (검사 종류, 대상 경로)
+//	Zig -> Go  : exit code(0=통과, 그 외=거부) + stdout 한 줄 JSON({"ok":bool,"reason":string})
+//	            exit code 가 1차 판정이고, JSON 은 사람이 읽을 이유만 준다 — 서로 안 맞으면
+//	            더 엄격한 쪽(거부)을 따른다.
+//
+// "모듈 간 통신 오류"로 보는 경우(전부 거부로 통일 — fail-closed):
+//
+//	검증 도구 파일이 없음 / 비정상 종료 / 시간 초과 / stdout 이 JSON 으로 안 읽힘.
+//
+// 승인에 실패해도 기존 파일은 절대 건드리지 않는다 — 호출하는 쪽(main_windows.go)이
+// 이 오류를 받으면 편지를 읽거나 고치는 어떤 함수도 부르지 않고 그대로 멈춘다.
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+)
+
+const verifyTimeout = 3980 * time.Millisecond
+
+var errVerifyFailed = errors.New("배포 검증을 통과하지 못했습니다 — 손상되었거나 지원하지 않는 방식으로 바뀐 배포판일 수 있습니다")
+
+// verifyResult 는 mia_verify 가 표준출력에 내는 한 줄 JSON.
+type verifyResult struct {
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason"`
+}
+
+func zigVerifyName() string {
+	if filepath.Separator == '\\' {
+		return "mia_verify.exe"
+	}
+	return "mia_verify"
+}
+
+// decideVerify 는 실행 결과(표준출력·실행 오류·시간 초과 여부)만으로 승인 여부를
+// 정한다. 실제 프로세스 실행과 분리해 둬서, 가짜 실행 결과만으로도(진짜 프로세스를
+// 띄우지 않고도) 판정 로직을 빠르게 시험할 수 있다.
+func decideVerify(stdout []byte, runErr error, timedOut bool) error {
+	if timedOut {
+		return errVerifyFailed // 검사 시간 초과
+	}
+	if runErr != nil {
+		return errVerifyFailed // 비정상 종료(거부도 여기로 옴 — Zig 쪽이 exit!=0 으로 거부를 표시)
+	}
+	var res verifyResult
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &res); err != nil {
+		return errVerifyFailed // 응답을 읽을 수 없음
+	}
+	if !res.OK {
+		return errVerifyFailed
+	}
+	return nil
+}
+
+// runVerify 는 binPath 의 검증 도구를 args 로 부른다. 통신 오류는 전부 errVerifyFailed
+// 로 통일한다 — 어느 경우든 "통과"로 새지 않게.
+func runVerify(binPath string, args ...string) error {
+	if st, err := os.Stat(binPath); err != nil || st.IsDir() {
+		return errVerifyFailed // 검증 모듈 누락
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), verifyTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binPath, args...)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	runErr := cmd.Run()
+	return decideVerify(out.Bytes(), runErr, ctx.Err() == context.DeadlineExceeded)
+}
+
+func verifyBinPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", errVerifyFailed
+	}
+	return filepath.Join(filepath.Dir(exe), zigVerifyName()), nil
+}
+
+// verifyDeployment 는 메모장이 있는 폴더 전체(기존 MIA_무결성.json 매니페스트 기준)의
+// 배포 무결성을 검사한다.
+func verifyDeployment() error {
+	bin, err := verifyBinPath()
+	if err != nil {
+		return err
+	}
+	return runVerify(bin, "deploy", filepath.Dir(bin))
+}
+
+// verifyLetterFormat 은 열려는 편지 파일 하나의 형식(머리말 MAGIC·버전·길이 범위)만
+// 검사한다 — 복호화는 하지 않는다. 편지가 아직 없으면(엔딩 전) 검사할 대상이 없으므로
+// 통과시킨다 — 승인 체계가 "엔딩 전에는 편지를 열 수 없다"는 정상 동작을 막으면 안 된다.
+func verifyLetterFormat(path string) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	bin, err := verifyBinPath()
+	if err != nil {
+		return err
+	}
+	return runVerify(bin, "letter", path)
+}
